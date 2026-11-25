@@ -59,6 +59,8 @@ public class SpnChatPromptService extends ChatPromptService
     obj:ProjectReach, List of channel reaches in the project 
     obj:ProjectArea, List of different project areas
     obj:Structure, List of structures
+    obj:Levee, Contains levee data
+    obj:OccupancyType, NSI occupancy type concepts used to classify structures. These are not locations and have no geometry.
         """;
   }
   
@@ -76,6 +78,7 @@ public class SpnChatPromptService extends ChatPromptService
 
     (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:Road)
     (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:LandParcel)
+    (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:Structure)
     
     (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanBridge)
     (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanFloodwall)
@@ -83,6 +86,9 @@ public class SpnChatPromptService extends ChatPromptService
     (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanChannelFtprnt)
     (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanPropGravel)
     (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanPropRiprap)
+    
+    (obj:FloodScenario)->[obj:HasLevee]->(obj:Levee)
+    (obj:ProjectArea)->[obj:HasLevee]->(obj:Levee)
     
     (obj:ComboPlanBridge)->[obj:LocatedIn]->(obj:ProjectArea)
     (obj:ComboPlanFloodwall)->[obj:LocatedIn]->(obj:ProjectArea)
@@ -95,6 +101,9 @@ public class SpnChatPromptService extends ChatPromptService
     (obj:Lake)->[obj:LocatedIn]->(obj:ProjectArea)
     (obj:Structure)->[obj:LocatedIn]->(obj:ProjectArea)
     (obj:Structure)->[obj:LocatedIn]->(obj:LandParcel)
+    
+    (obj:Structure)->[obj:Structure-occupancyType]->(obj:OccupancyType)
+    (obj:OccupancyType)->[obj:OccupancyTypeNarrower]->(obj:OccupancyType)
     
     The obj:FlowsInto edge can be used bi-directionally with any of the following types as a source or target:
     obj:Creek, obj:Lake, obj:ProjectReach.
@@ -136,6 +145,7 @@ public class SpnChatPromptService extends ChatPromptService
     obj:LandParcel, obj:LandParcel-lotAcres, Number. Specifies the total acres of the parcel
     obj:Structure, obj:Structure-valStruct, Number. Value of the physical structure
     obj:Structure, obj:Structure-valContents, Number. Value of the contents inside of the structure
+    obj:Structure, obj:Structure-occupancyType, IRI of an obj:OccupancyType concept. The NSI occupancy type of the structure, such as single-family home, retail or school. See the Occupancy Type section below.
     
     Additionally, there are four population metrics you can use to answer questions about the population:
     
@@ -151,7 +161,7 @@ public class SpnChatPromptService extends ChatPromptService
   @Override
   protected String schemaAddendum()
   {
-    return """
+    return joinComponents("""
         =
         Flood Scenario
         =
@@ -167,12 +177,15 @@ public class SpnChatPromptService extends ChatPromptService
         
         (obj:FloodScenario) -> [obj:HasFloodRisk] -> ...
         
-        Answering questions about flooded structures, for example, might require traversing multiple edges, i.e.
-        FloodScenario -> HasFloodRisk -> LandParcel
-        Structure -> LocatedIn -> LandParcel
+        Structures at flood risk are linked directly to the scenario:
+        FloodScenario -> HasFloodRisk -> Structure
+        
+        Always use this direct relationship for questions about structures, buildings, homes, people (population) or the value of structures or contents at flood risk. Never find structures at risk through land parcels (FloodScenario -> HasFloodRisk -> LandParcel <- LocatedIn <- Structure). A parcel is at risk when any part of it touches the flood extent, so that path also counts structures that are outside the flood and overstates the results.
+        
+        Use FloodScenario -> HasFloodRisk -> LandParcel only for questions about the land parcels themselves, such as the number, acreage or land use of parcels at risk.
         
         If the user asks about what Inundation scenarios are available, query obj:FloodScenario and return the results (along with #mapit).
-              """;
+              """, SharedPrompt.spnOccupancyTypes());
   }
   
   @Override
@@ -181,6 +194,8 @@ public class SpnChatPromptService extends ChatPromptService
     List<String> examples = super.buildExamples();
     
     examples.add(peopleInProjectArea());
+    examples.add(singleFamilyHomesAtFloodRisk());
+    examples.add(structuresByOccupancyType());
     examples.add(mapItExamples());
     
     return examples;
@@ -208,6 +223,56 @@ public class SpnChatPromptService extends ChatPromptService
                 ?structure obj:Structure-pop2pmu65 ?pop2pmu65 . 
               }
             }
+            """;
+  }
+  
+  protected String singleFamilyHomesAtFloodRisk()
+  {
+    return """
+            =
+            How many single-family homes are at flood risk in the no mitigation scenario?
+            =
+            
+            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            PREFIX obj: <https://spn.geoprism.net#>
+            
+            SELECT (COUNT(DISTINCT ?structure) as ?totalHomes) 
+            FROM <https://spn.geoprism.net/spn>
+            WHERE {
+              ?scenario rdf:type obj:FloodScenario .
+              ?scenario obj:GeoObject-code "1" .
+              ?scenario obj:HasFloodRisk ?structure .
+              ?structure rdf:type obj:Structure .
+              ?structure obj:Structure-occupancyType ?occupancyType .
+              obj:OccupancyType-RES1 obj:OccupancyTypeNarrower* ?occupancyType .
+            }
+            """;
+  }
+  
+  protected String structuresByOccupancyType()
+  {
+    return """
+            =
+            What kinds of buildings are in the project area with a code of "1"?
+            =
+            
+            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            PREFIX obj: <https://spn.geoprism.net#>
+            
+            SELECT ?occupancyTypeLabel (COUNT(DISTINCT ?structure) as ?totalStructures) 
+            FROM <https://spn.geoprism.net/spn>
+            WHERE {
+              ?projectArea rdf:type obj:ProjectArea .  
+              ?projectArea obj:GeoObject-code "1" .
+              ?structure obj:LocatedIn ?projectArea .
+              ?structure rdf:type obj:Structure .
+              ?structure obj:Structure-occupancyType ?occupancyType .
+              ?occupancyType rdfs:label ?occupancyTypeLabel .
+            }
+            GROUP BY ?occupancyTypeLabel
+            ORDER BY DESC(?totalStructures)
             """;
   }
   

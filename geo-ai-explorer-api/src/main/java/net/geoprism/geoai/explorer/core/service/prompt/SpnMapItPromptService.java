@@ -43,6 +43,8 @@ public class SpnMapItPromptService extends MapItPromptService
     obj:ProjectReach, List of channel reaches in the project 
     obj:ProjectArea, List of different project areas
     obj:Structure, List of structures
+    obj:Levee, Contains levee data
+    obj:OccupancyType, NSI occupancy type concepts used to classify structures. These are not locations and have no geometry.
         """;
   }
   
@@ -57,37 +59,47 @@ public class SpnMapItPromptService extends MapItPromptService
     The following is the full list of edges between the types in the system. If an edge is not explicitly listed here between two types, you must assume the data does not exist and the path cannot be used to resolve a query.
     
     The relationship format is described as (SourceType)->[EdgeType]->(TargetType) and is directional from left to right. If a relationship is bi-directional it will be listed twice, one in each direction.
+
+    (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:Road)
+    (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:LandParcel)
+    (obj:FloodScenario)->[obj:HasFloodRisk]->(obj:Structure)
     
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanBridge)
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanFloodwall)
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanSlopeRepair)
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanChannelFtprnt)
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanPropGravel)
+    (obj:FloodScenario)->[obj:HasMitigation]->(obj:ComboPlanPropRiprap)
     
-    (cwbi:Remis_Project)->[cwbi:Program]->(cwbi:Program)
-    (obj:CensusTract)->[obj:TractAtRisk]->(obj:LeveedArea)
-    (obj:ChannelReach)->[obj:ChannelHasLevee]->(obj:LeveeArea) 
-    (obj:ChannelReach)->[obj:FlowsInto]->(obj:ChannelReach)
-    (obj:LeveeArea)->[obj:HasFloodZone]->(obj:LeveedArea)
-    (obj:LeveedArea)->[obj:HasFloodRisk]->(obj:Hospital)
-    (obj:LeveedArea)->[obj:HasFloodRisk]->(obj:RealProperty)
-    (obj:LeveedArea)->[obj:HasFloodRisk]->(obj:School)
-    (obj:SchoolZone)->[obj:HasSchoolZone]->(obj:School)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:School)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:Hospital)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:Project)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:RealProperty)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:UsaceRecreationArea)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:RecreationArea)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:Dam)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:LeveeArea)
-    (obj:InundationArea)->[obj:InundatedObject]->(obj:LeveedArea)
+    (obj:FloodScenario)->[obj:HasLevee]->(obj:Levee)
+    (obj:ProjectArea)->[obj:HasLevee]->(obj:Levee)
     
-    The obj:ConnectedTo can be used bi-directionally with any of the following types as a source or target:
-    obj:RecreationArea, obj:WaterBody, obj:UsaceRecreationArea, obj:Project, obj:LandTransportation, obj:ChannelArea, obj:ChannelReach, obj:Waterway, obj:LeveeArea, obj:WaterTransportation.
+    (obj:ComboPlanBridge)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ComboPlanFloodwall)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ComboPlanSlopeRepair)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ComboPlanChannelFtprnt)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ComboPlanPropGravel)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ComboPlanPropRiprap)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:ProjectReach)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:Road)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:Lake)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:Structure)->[obj:LocatedIn]->(obj:ProjectArea)
+    (obj:Structure)->[obj:LocatedIn]->(obj:LandParcel)
+    
+    (obj:Structure)->[obj:Structure-occupancyType]->(obj:OccupancyType)
+    (obj:OccupancyType)->[obj:OccupancyTypeNarrower]->(obj:OccupancyType)
+    
+    The obj:FlowsInto edge can be used bi-directionally with any of the following types as a source or target:
+    obj:Creek, obj:Lake, obj:ProjectReach.
+    
     
     Examples:
     
     Valid:
-    ?leveedArea obj:HasFloodRisk ?school .
+    ?scenario obj:HasFloodRisk ?landParcel .
     
     INVALID:
-    ?school obj:HasFloodRisk ?leveedArea .
+    ?landParcel obj:HasFloodRisk ?scenario .
     
     Why?
     Because you did not respect the order of the relationship!
@@ -116,6 +128,7 @@ public class SpnMapItPromptService extends MapItPromptService
     obj:LandParcel, obj:LandParcel-lotAcres, Number. Specifies the total acres of the parcel
     obj:Structure, obj:Structure-valStruct, Number. Value of the physical structure
     obj:Structure, obj:Structure-valContents, Number. Value of the contents inside of the structure
+    obj:Structure, obj:Structure-occupancyType, IRI of an obj:OccupancyType concept. The NSI occupancy type of the structure, such as single-family home, retail or school. See the Occupancy Type section below.
     
     Additionally, there are four population metrics you can use to answer questions about the population:
     
@@ -131,7 +144,7 @@ public class SpnMapItPromptService extends MapItPromptService
   @Override
   protected String schemaAddendum()
   {
-    return """
+    return joinComponents("""
         =
         Flood Scenario
         =
@@ -149,12 +162,15 @@ public class SpnMapItPromptService extends MapItPromptService
         
         (obj:FloodScenario) -> [obj:HasFloodRisk] -> ...
         
-        Answering questions about flooded structures, for example, might require traversing multiple edges, i.e.
-        FloodScenario -> HasFloodRisk -> LandParcel
-        Structure -> LocatedIn -> LandParcel
+        Structures at flood risk are linked directly to the scenario:
+        FloodScenario -> HasFloodRisk -> Structure
+        
+        Always use this direct relationship for questions about structures, buildings, homes, people (population) or the value of structures or contents at flood risk. Never find structures at risk through land parcels (FloodScenario -> HasFloodRisk -> LandParcel <- LocatedIn <- Structure). A parcel is at risk when any part of it touches the flood extent, so that path also counts structures that are outside the flood and overstates the results.
+        
+        Use FloodScenario -> HasFloodRisk -> LandParcel only for questions about the land parcels themselves, such as the number, acreage or land use of parcels at risk.
         
         If the user asks about what Inundation scenarios are available, query obj:FloodScenario and return the results (along with #mapit).
-              """;
+              """, SharedPrompt.spnOccupancyTypes());
   }
   
   @Override
@@ -165,6 +181,7 @@ public class SpnMapItPromptService extends MapItPromptService
     examples.add(populationUnder65());
     examples.add(noMitigation());
     examples.add(listFloodScenarios());
+    examples.add(hospitalsAtFloodRisk());
     
     return examples;
   }
@@ -226,8 +243,7 @@ public class SpnMapItPromptService extends MapItPromptService
             WHERE {
               ?scenario rdf:type obj:FloodScenario .
               ?scenario obj:GeoObject-code "1" .
-              ?scenario obj:HasFloodRisk ?parcel .
-              ?uri obj:LocatedIn ?parcel .
+              ?scenario obj:HasFloodRisk ?uri .
               ?uri rdf:type ?type .
               ?uri obj:GeoObject-code ?code .
               ?uri rdfs:label ?label .
@@ -266,6 +282,43 @@ public class SpnMapItPromptService extends MapItPromptService
               ?uri rdfs:label ?label .
               ?uri geo:hasGeometry ?geometry .
               ?geometry geo:asWKT ?wkt .
+            }
+            LIMIT 100
+            """;
+  }
+  
+  protected String hospitalsAtFloodRisk()
+  {
+    return """
+            =
+            Structures of an occupancy type at flood risk
+            =
+            
+            User:
+            {"messages":[{"type":"USER","content":"Show me the hospitals at flood risk in the combo plan scenario"}],"limit":100,"offset":0}
+            
+            Agent:
+            PREFIX obj: <https://spn.geoprism.net#>
+            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+            PREFIX sf: <http://www.opengis.net/ont/sf#>
+            
+            SELECT DISTINCT ?uri ?type ?code ?label ?wkt
+            FROM <https://spn.geoprism.net/spn>
+            WHERE {
+              ?scenario rdf:type obj:FloodScenario .
+              ?scenario obj:GeoObject-code "2" .
+              ?scenario obj:HasFloodRisk ?uri .
+              ?uri obj:Structure-occupancyType ?occupancyType .
+              obj:OccupancyType-COM6 obj:OccupancyTypeNarrower* ?occupancyType .
+              ?uri rdf:type ?type .
+              ?uri obj:GeoObject-code ?code .
+              ?uri rdfs:label ?label .
+              ?uri geo:hasGeometry ?geometry .
+              ?geometry geo:asWKT ?wkt .
+            
+              FILTER(?type IN (obj:Structure))
             }
             LIMIT 100
             """;
