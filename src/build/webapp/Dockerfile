@@ -15,13 +15,6 @@ RUN rm -f /usr/bin/pebble \
 
 ENV LOG_LEVEL=error
 
-# JSON array of the users allowed to log in, read by the app's
-# UsersSecurityConfig, e.g. [{"username":"jdoe","password":"{bcrypt}$2a$10$..."}].
-# Passed in by the deploy workflow from a per-environment GitHub secret. It is
-# stored in the image, so anyone who can pull the image can read it.
-ARG EXPLORER_SECURITY_USERS
-ENV EXPLORER_SECURITY_USERS=$EXPLORER_SECURITY_USERS
-
 # Tomcat webapp directory name, which determines the servlet context path:
 #   ROOT              -> /
 #   kaleidoscope      -> /kaleidoscope
