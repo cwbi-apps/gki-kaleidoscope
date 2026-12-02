@@ -31,6 +31,7 @@ import dev.failsafe.Failsafe;
 import dev.failsafe.RetryPolicy;
 import net.geoprism.geoai.explorer.core.model.GenericRestException;
 import net.geoprism.geoai.explorer.core.model.History;
+import net.geoprism.geoai.explorer.core.model.HistoryMessage;
 import net.geoprism.geoai.explorer.core.model.Location;
 import net.geoprism.geoai.explorer.core.model.LocationPage;
 import net.geoprism.geoai.explorer.core.model.Message;
@@ -46,7 +47,7 @@ public class ChatService
   @Autowired
   private GraphQueryService   graph;
 
-  public Message prompt(String sessionId, String inputText)
+  public Message prompt(String sessionId, List<HistoryMessage> history, String inputText)
   {
     RetryPolicy<Message> retryPolicy = RetryPolicy.<Message>builder()
         .handle(Exception.class)
@@ -60,6 +61,14 @@ public class ChatService
             log.warn(
                 "Chat prompt attempt {} returned an unable-to-assist response. Retrying.",
                 event.getAttemptCount()
+            );
+          }
+          else if (failure instanceof LeakedToolCallException leaked)
+          {
+            log.warn(
+                "Chat prompt attempt {} returned a tool call as text instead of an answer. Retrying. Reply: {}",
+                event.getAttemptCount(),
+                abbreviate(leaked.getContent())
             );
           }
           else
@@ -76,11 +85,16 @@ public class ChatService
     try
     {
       return Failsafe.with(retryPolicy).get(() -> {
-        Message message = this.bedrock.prompt(sessionId, inputText);
+        Message message = this.bedrock.prompt(sessionId, history, inputText);
 
         if (isUnableToAssistResponse(message))
         {
           throw new UnableToAssistResponseException(message);
+        }
+
+        if (message != null && LeakedToolCall.isLeakedToolCall(message.getContent()))
+        {
+          throw new LeakedToolCallException(message.getContent());
         }
 
         return message;
@@ -92,12 +106,28 @@ public class ChatService
 
       return e.getMessageResponse();
     }
+    catch (LeakedToolCallException e)
+    {
+      log.error("Chat agent returned a tool call as text after retries.");
+
+      throw new GenericRestException("The chat agent was unable to generate a response. Please try sending your message again.", e);
+    }
     catch (Exception e)
     {
       log.error("Error invoking a remote service after retries: ", e);
 
       throw new GenericRestException("The chat agent was unable to generate a response. If your chat history is not relevant to the current request, you can try clearing your chat history and sending your message again.", e);
     }
+  }
+
+  private static String abbreviate(String text)
+  {
+    if (text == null || text.length() <= 500)
+    {
+      return text;
+    }
+
+    return text.substring(0, 500) + "...";
   }
 
   private boolean isUnableToAssistResponse(Message message)
@@ -179,6 +209,26 @@ public class ChatService
     
     public List<LocationPage> getPages() {
       return pages;
+    }
+  }
+
+  /**
+   * The model wrote a tool call out as text instead of making it, so the reply
+   * is the tool's arguments rather than an answer. See {@link LeakedToolCall}.
+   */
+  private static class LeakedToolCallException extends RuntimeException
+  {
+    private final String content;
+
+    private LeakedToolCallException(String content)
+    {
+      super("Chat agent returned a tool call as text instead of an answer.");
+      this.content = content;
+    }
+
+    public String getContent()
+    {
+      return content;
     }
   }
 

@@ -253,6 +253,20 @@
         </div>
       }
 
+      @if (messageLimitReached) {
+        <div class="message-limit-notice">
+          <span>
+            Long conversations can reduce accuracy from context accumulation.
+            Start a new one to maximize accuracy?
+          </span>
+          <p-button
+            size="small"
+            label="New chat"
+            (onClick)="newConversation()">
+          </p-button>
+        </div>
+      }
+
       <div class="input-container">
         <p-button
           severity="secondary"
