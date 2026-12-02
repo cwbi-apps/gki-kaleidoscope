@@ -129,6 +129,13 @@ jobs:
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_SHA: ${{ steps.git.outputs.sha }}
+          # JSON array of the users allowed to log in, one GitHub secret per
+          # environment, e.g. [{"username":"jdoe","password":"{bcrypt}$2a$10$..."}].
+          # Baked into the image as EXPLORER_SECURITY_USERS; the app won't start
+          # without it.
+          EXPLORER_SECURITY_USERS_DEV: ${{ secrets.EXPLORER_SECURITY_USERS_DEV }}
+          EXPLORER_SECURITY_USERS_TEST: ${{ secrets.EXPLORER_SECURITY_USERS_TEST }}
+          EXPLORER_SECURITY_USERS_PROD: ${{ secrets.EXPLORER_SECURITY_USERS_PROD }}
         working-directory: src/build/webapp
         run: |
           set -euo pipefail
@@ -139,6 +146,17 @@ jobs:
           CONTEXT_DIR=$(echo "$CONTEXT_PATH" | sed -e 's|^/*||' -e 's|/*$||' -e 's|/|#|g')
           CONTEXT_DIR=${CONTEXT_DIR:-ROOT}
 
+          case "$DEPLOY_ENV" in
+            dev)  USERS="$EXPLORER_SECURITY_USERS_DEV" ;;
+            test) USERS="$EXPLORER_SECURITY_USERS_TEST" ;;
+            prod) USERS="$EXPLORER_SECURITY_USERS_PROD" ;;
+          esac
+
+          if [ -z "${USERS:-}" ]; then
+            echo "The EXPLORER_SECURITY_USERS_$(echo "$DEPLOY_ENV" | tr '[:lower:]' '[:upper:]') secret is not set; the app would fail to start without it."
+            exit 1
+          fi
+
           echo "Environment: $DEPLOY_ENV"
           echo "Commit:      $IMAGE_SHA"
           echo "Image:       $IMAGE"
@@ -146,6 +164,7 @@ jobs:
 
           docker build \
             --build-arg CONTEXT_PATH="$CONTEXT_DIR" \
+            --build-arg EXPLORER_SECURITY_USERS="$USERS" \
             --tag "$IMAGE:$DEPLOY_ENV" \
             --tag "$IMAGE:$IMAGE_SHA" \
             .
