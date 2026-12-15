@@ -8,9 +8,12 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import net.geoprism.geoai.explorer.core.config.AppProperties;
@@ -47,6 +50,8 @@ import software.amazon.awssdk.services.bedrockagentcore.model.InvokeHarnessRespo
 @RequestMapping("/api/diagnostics")
 public class DiagnosticsController
 {
+  private static final Logger log           = LoggerFactory.getLogger(DiagnosticsController.class);
+
   private static final String SYSTEM_PROMPT = "You are a test assistant. Answer the user briefly.";
 
   private static final String LIST_PROMPT   = "List the exact names of every tool or function you can call. If you have none, say \"NO TOOLS\".";
@@ -56,14 +61,21 @@ public class DiagnosticsController
   @Autowired
   private AppProperties       properties;
 
+  /**
+   * One harness call per request (?test=list or ?test=call): each takes about
+   * 30 seconds in CWBI, and two would pass the load balancer's 60 second
+   * timeout. The result is also logged, in case the request times out anyway.
+   */
   @GetMapping("/harness-tools")
-  public Map<String, Object> harnessTools()
+  public Map<String, Object> harnessTools(@RequestParam(name = "test", defaultValue = "list") String test)
   {
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("harnessArn", properties.getChatAgentHarnessArn());
     result.put("modelId", properties.getBedrockModel());
-    result.put("listTools", run(LIST_PROMPT));
-    result.put("callTool", run(CALL_PROMPT));
+    result.put("test", test);
+    result.put("result", run("call".equalsIgnoreCase(test) ? CALL_PROMPT : LIST_PROMPT));
+
+    log.info("Harness tools diagnostic: {}", result);
 
     return result;
   }
