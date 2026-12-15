@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      # Upstream terraframe/kaleidoscope 'dev' merged with the CWBI changes from main.
+      - cwbi-dev
     paths:
       - ".github/workflows/deploy.yml"
       - "geo-ai-explorer-ui/**"
