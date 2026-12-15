@@ -1,118 +1,207 @@
 package net.geoprism.geoai.explorer.web.controller;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import net.geoprism.geoai.explorer.core.config.AppProperties;
 import software.amazon.awssdk.core.document.Document;
-import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
-import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
-import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
-import software.amazon.awssdk.services.bedrockruntime.model.ConverseRequest;
-import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
-import software.amazon.awssdk.services.bedrockruntime.model.InferenceConfiguration;
-import software.amazon.awssdk.services.bedrockruntime.model.Message;
-import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
-import software.amazon.awssdk.services.bedrockruntime.model.Tool;
-import software.amazon.awssdk.services.bedrockruntime.model.ToolConfiguration;
-import software.amazon.awssdk.services.bedrockruntime.model.ToolInputSchema;
-import software.amazon.awssdk.services.bedrockruntime.model.ToolSpecification;
+import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
+import software.amazon.awssdk.services.bedrockagentcore.BedrockAgentCoreAsyncClient;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessBedrockApiFormat;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessBedrockModelConfig;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessContentBlock;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessContentBlockDelta;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessContentBlockDeltaEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessContentBlockStartEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessContentBlockStopEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessConversationRole;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessMessage;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessMessageStartEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessMessageStopEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessMetadataEvent;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessModelConfiguration;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessSystemContentBlock;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessTool;
+import software.amazon.awssdk.services.bedrockagentcore.model.HarnessToolType;
+import software.amazon.awssdk.services.bedrockagentcore.model.InvokeHarnessRequest;
+import software.amazon.awssdk.services.bedrockagentcore.model.InvokeHarnessResponseHandler;
 
 /**
- * CWBI-only, temporary: checks whether the model returns a tool call when it
- * is given a tool through Bedrock Converse directly, without the AgentCore
- * harness. Runs with the app's own credentials, since CloudShell users cannot
- * call Bedrock. Remove once the GovCloud tool-calling issue is understood.
+ * CWBI-only, temporary: tells whether the AgentCore harness passes the tools
+ * sent with a request to the model, and whether a tool call comes back. Uses a
+ * neutral system prompt that names no tools and one decoy tool,
+ * diagnostic_echo, so the model can only know the tool from the request.
+ * Remove once the GovCloud tool-calling issue is understood.
  */
 @RestController
 @RequestMapping("/api/diagnostics")
 public class DiagnosticsController
 {
+  private static final String SYSTEM_PROMPT = "You are a test assistant. Answer the user briefly.";
+
+  private static final String LIST_PROMPT   = "List the exact names of every tool or function you can call. If you have none, say \"NO TOOLS\".";
+
+  private static final String CALL_PROMPT   = "Call the diagnostic_echo tool with the text \"hello\".";
+
   @Autowired
-  private AppProperties properties;
+  private AppProperties       properties;
 
-  @GetMapping("/converse-tools")
-  public Map<String, Object> converseTools(@RequestParam(name = "model", required = false) String model)
+  @GetMapping("/harness-tools")
+  public Map<String, Object> harnessTools()
   {
-    String modelId = StringUtils.isNotBlank(model) ? model : properties.getBedrockModel();
-
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("region", properties.getBedrockRegion().id());
-    result.put("modelId", modelId);
+    result.put("harnessArn", properties.getChatAgentHarnessArn());
+    result.put("modelId", properties.getBedrockModel());
+    result.put("listTools", run(LIST_PROMPT));
+    result.put("callTool", run(CALL_PROMPT));
 
-    Tool tool = Tool.builder() //
-        .toolSpec(ToolSpecification.builder() //
-            .name("query") //
-            .description("Runs a SPARQL SELECT query against the database and returns the results.") //
-            .inputSchema(ToolInputSchema.builder() //
-                .json(Document.mapBuilder() //
-                    .putString("type", "object") //
-                    .putDocument("properties", Document.mapBuilder() //
-                        .putDocument("sparql", Document.mapBuilder().putString("type", "string").build()) //
-                        .build()) //
-                    .putList("required", List.of(Document.fromString("sparql"))) //
-                    .build()) //
-                .build()) //
+    return result;
+  }
+
+  private Map<String, Object> run(String prompt)
+  {
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("prompt", prompt);
+
+    List<String> events = new CopyOnWriteArrayList<>();
+    StringBuilder text = new StringBuilder();
+    StringBuilder reasoning = new StringBuilder();
+    StringBuilder toolInput = new StringBuilder();
+    List<String> toolUses = new CopyOnWriteArrayList<>();
+    List<String> stopReasons = new CopyOnWriteArrayList<>();
+
+    InvokeHarnessResponseHandler handler = InvokeHarnessResponseHandler.builder().onEventStream(publisher -> publisher.subscribe(event -> {
+      if (event instanceof HarnessMessageStartEvent)
+      {
+        events.add("messageStart");
+      }
+      else if (event instanceof HarnessContentBlockStartEvent start)
+      {
+        String tool = start.start() != null && start.start().toolUse() != null ? " toolUse=" + start.start().toolUse().name() : "";
+        events.add("blockStart[" + start.contentBlockIndex() + "]" + tool);
+
+        if (!tool.isEmpty())
+        {
+          toolUses.add(start.start().toolUse().name());
+        }
+      }
+      else if (event instanceof HarnessContentBlockDeltaEvent deltaEvent)
+      {
+        HarnessContentBlockDelta delta = deltaEvent.delta();
+        String type = delta == null ? "null" : String.valueOf(delta.type());
+        events.add("delta[" + deltaEvent.contentBlockIndex() + "] " + type);
+
+        if (delta != null && delta.text() != null)
+        {
+          text.append(delta.text());
+        }
+        if (delta != null && delta.reasoningContent() != null && delta.reasoningContent().text() != null)
+        {
+          reasoning.append(delta.reasoningContent().text());
+        }
+        if (delta != null && delta.toolUse() != null && delta.toolUse().input() != null)
+        {
+          toolInput.append(delta.toolUse().input());
+        }
+      }
+      else if (event instanceof HarnessContentBlockStopEvent stop)
+      {
+        events.add("blockStop[" + stop.contentBlockIndex() + "]");
+      }
+      else if (event instanceof HarnessMessageStopEvent stop)
+      {
+        events.add("messageStop " + stop.stopReasonAsString());
+        stopReasons.add(stop.stopReasonAsString());
+      }
+      else if (event instanceof HarnessMetadataEvent metadata)
+      {
+        events.add("metadata " + (metadata.usage() == null ? "" : "inputTokens=" + metadata.usage().inputTokens() + " outputTokens=" + metadata.usage().outputTokens()));
+      }
+      else
+      {
+        events.add(event.getClass().getSimpleName());
+      }
+    })).build();
+
+    HarnessModelConfiguration model = HarnessModelConfiguration.builder() //
+        .bedrockModelConfig(HarnessBedrockModelConfig.builder() //
+            .modelId(properties.getBedrockModel()) //
+            .apiFormat(HarnessBedrockApiFormat.CONVERSE_STREAM) //
+            .temperature(0f) //
+            .maxTokens(1024) //
             .build()) //
         .build();
 
-    ConverseRequest request = ConverseRequest.builder() //
-        .modelId(modelId) //
-        .system(SystemContentBlock.fromText("You answer questions about a flood database. Always call the query tool to run SPARQL before answering.")) //
-        .messages(Message.builder().role(ConversationRole.USER).content(ContentBlock.fromText("What flood scenarios do you have?")).build()) //
-        .toolConfig(ToolConfiguration.builder().tools(tool).build()) //
-        .inferenceConfig(InferenceConfiguration.builder().temperature(0f).maxTokens(1024).build()) //
-        .build();
+    InvokeHarnessRequest.Builder request = InvokeHarnessRequest.builder() //
+        .harnessArn(properties.getChatAgentHarnessArn()) //
+        .runtimeSessionId(UUID.randomUUID().toString()) //
+        .systemPrompt(HarnessSystemContentBlock.builder().text(SYSTEM_PROMPT).build()) //
+        .messages(HarnessMessage.builder() //
+            .role(HarnessConversationRole.USER) //
+            .content(HarnessContentBlock.builder().text(prompt).build()) //
+            .build()) //
+        .tools(echoTool()) //
+        .model(model);
 
-    try (BedrockRuntimeClient client = BedrockRuntimeClient.builder() //
+    String endpoint = properties.getChatAgentHarnessEndpoint();
+
+    if (endpoint != null && !endpoint.isBlank())
+    {
+      request.qualifier(endpoint);
+    }
+
+    long start = System.currentTimeMillis();
+
+    try (BedrockAgentCoreAsyncClient client = BedrockAgentCoreAsyncClient.builder() //
         .region(properties.getBedrockRegion()) //
         .credentialsProvider(properties.getCredentialsProvider()) //
+        .httpClientBuilder(NettyNioAsyncHttpClient.builder().readTimeout(Duration.ofMinutes(3))) //
         .build())
     {
-      ConverseResponse response = client.converse(request);
-
-      result.put("stopReason", response.stopReasonAsString());
-      result.put("content", response.output().message().content().stream().map(DiagnosticsController::describe).toList());
-
-      if (response.usage() != null)
-      {
-        result.put("inputTokens", response.usage().inputTokens());
-        result.put("outputTokens", response.usage().outputTokens());
-      }
+      client.invokeHarness(request.build(), handler).get(3, TimeUnit.MINUTES);
     }
     catch (Exception e)
     {
       result.put("error", e.getClass().getName() + ": " + e.getMessage());
     }
 
+    result.put("millis", System.currentTimeMillis() - start);
+    result.put("stopReasons", stopReasons);
+    result.put("toolUses", toolUses);
+    result.put("toolInput", toolInput.toString());
+    result.put("text", text.toString());
+    result.put("reasoning", reasoning.toString());
+    result.put("events", events);
+
     return result;
   }
 
-  private static String describe(ContentBlock block)
+  private static HarnessTool echoTool()
   {
-    if (block.toolUse() != null)
-    {
-      return "toolUse " + block.toolUse().name() + " " + block.toolUse().input();
-    }
+    Document schema = Document.mapBuilder() //
+        .putString("type", "object") //
+        .putDocument("properties", Document.mapBuilder() //
+            .putDocument("text", Document.mapBuilder().putString("type", "string").build()) //
+            .build()) //
+        .putList("required", List.of(Document.fromString("text"))) //
+        .build();
 
-    if (block.text() != null)
-    {
-      return "text: " + block.text();
-    }
-
-    if (block.reasoningContent() != null && block.reasoningContent().reasoningText() != null)
-    {
-      return "reasoning: " + block.reasoningContent().reasoningText().text();
-    }
-
-    return String.valueOf(block.type());
+    return HarnessTool.builder() //
+        .type(HarnessToolType.INLINE_FUNCTION) //
+        .name("diagnostic_echo") //
+        .config(config -> config.inlineFunction(function -> function //
+            .description("Echoes the given text back. Used to test tool calling.") //
+            .inputSchema(schema))) //
+        .build();
   }
 }
