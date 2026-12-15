@@ -1,0 +1,12 @@
+{
+  "id" : "BASIC",
+  "name" : "Risk Analysis",
+  "description" : "Basic risk analysis report",
+  "references" : [ ],
+  "sections" : [ {
+    "name" : "At Risk Analysis",
+    "summary" : "The purpose of this section is to compare and contrast different flood scenarios based on the structures at risk. This can include population of structures, structure value, and content value, etc... of the structures",
+    "example" : ""
+  }
+ ]
+}

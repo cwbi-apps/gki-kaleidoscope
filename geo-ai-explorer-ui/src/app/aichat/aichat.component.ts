@@ -4,22 +4,16 @@
  * Licensed under the MIT License. See the LICENSE file in the project root
  * for full license information.
  */
-import {
-  Component,
-  ElementRef,
-  HostListener,
-  ViewChild,
-  inject,
-} from "@angular/core";
-import { FormsModule } from "@angular/forms";
-import { CommonModule } from "@angular/common";
-import { ButtonModule } from "primeng/button";
-import { TooltipModule } from "primeng/tooltip";
-import { ProgressSpinnerModule } from "primeng/progressspinner";
-import { Store } from "@ngrx/store";
-import { combineLatest, Observable, Subscription } from "rxjs";
-import { v4 as uuidv4 } from "uuid";
-import { FontAwesomeModule } from "@fortawesome/angular-fontawesome";
+import { Component, ElementRef, HostListener, ViewChild, inject } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { CommonModule } from '@angular/common';
+import { ButtonModule } from 'primeng/button';
+import { TooltipModule } from 'primeng/tooltip';
+import { ProgressSpinnerModule } from 'primeng/progressspinner';
+import { Store } from '@ngrx/store';
+import { combineLatest, Observable, Subscription } from 'rxjs';
+import { v4 as uuidv4 } from 'uuid';
+import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import {
   faEraser,
   faUpRightAndDownLeftFromCenter,
@@ -31,30 +25,41 @@ import {
   faFloppyDisk,
   faTrash,
   faBrain,
-} from "@fortawesome/free-solid-svg-icons";
+  faMagnifyingGlassChart,
+  faFileLines,
+  faLightbulb,
+  faListCheck,
+} from '@fortawesome/free-solid-svg-icons';
 
-import { ChatService } from "../service/chat-service.service";
-import { initialState, parseText } from "../state/chat.state";
-import { ChatMessage } from "../models/chat.model";
-import { ErrorService } from "../service/error-service.service";
+import { ChatService } from '../service/chat-service.service';
+import { CachedPageResult, ExplorerCacheService } from '../service/explorer.cache.service';
+import { parseText } from '../state/chat.state';
+import { ChatMessage, Fact, Project } from '../models/chat.model';
+import { ErrorService } from '../service/error-service.service';
 import {
   ExplorerActions,
+  getReportTemplates,
   getWorkflowData,
   getWorkflowStep,
   WorkflowStep,
-} from "../state/explorer.state";
-import { ExplorerService } from "../service/explorer.service";
-import { Meta } from "@angular/platform-browser";
-import { GeoObject } from "../models/geoobject.model";
-import {
-  CachedExplorerPages,
-  ExplorerSessionStateService,
-} from "../service/explorer-session-state.service";
+} from '../state/explorer.state';
+import { ExplorerService } from '../service/explorer.service';
+import { Meta } from '@angular/platform-browser';
+import { GeoObject } from '../models/geoobject.model';
+import { CachedExplorerPages, ExplorerSessionStateService } from '../service/explorer-session-state.service';
+import { ReportService } from '../service/report.service';
+import { ChatType, ReportSelection, ReportTemplate } from '../models/report.model';
 
-import { marked } from "marked";
-
-import { ConfirmationService, MessageService } from "primeng/api";
-import { ConfirmDialogModule } from "primeng/confirmdialog";
+import { ConfirmationService, MenuItem, MessageService } from 'primeng/api';
+import { Menu, MenuModule } from 'primeng/menu';
+import { ConfirmDialogModule } from 'primeng/confirmdialog';
+import { DialogModule } from 'primeng/dialog';
+import { AutoCompleteModule } from 'primeng/autocomplete';
+import { FactService } from '../service/fact.service';
+import { ProjectService } from '../service/project.service';
+import { renderMarkdown } from '../util/markdown.util';
+import { ReportSetupComponent } from './report-setup/report-setup.component';
+import { removeFactFromSelection } from './report-setup/report-selection.util';
 
 interface ChatConversation {
   id: string;
@@ -64,15 +69,31 @@ interface ChatConversation {
   draft: string;
   loading: boolean;
   createdAt: number;
+  type: ChatType;
+  /** Only set when type is 'report'. */
+  report?: ReportSelection;
+}
+
+type SidebarTab = 'chat' | 'queries' | 'facts';
+
+interface FactGroup {
+  projectId: number;
+  projectName: string;
+  facts: Fact[];
+}
+
+/** Where the fact dialog will save a fact. `id` is null for a project the save will create. */
+interface ProjectChoice {
+  id: number | null;
+  name: string;
 }
 
 interface RenderedChatMessage extends ChatMessage {
   renderedHtml: string;
-  savedQueryIndex: number | null;
 }
 
 @Component({
-  selector: "aichat",
+  selector: 'aichat',
   imports: [
     CommonModule,
     FormsModule,
@@ -81,10 +102,14 @@ interface RenderedChatMessage extends ChatMessage {
     FontAwesomeModule,
     TooltipModule,
     ConfirmDialogModule,
+    DialogModule,
+    AutoCompleteModule,
+    MenuModule,
+    ReportSetupComponent,
   ],
-  providers: [ConfirmationService],
-  templateUrl: "./aichat.component.html",
-  styleUrl: "./aichat.component.scss",
+  providers: [ConfirmationService, FactService],
+  templateUrl: './aichat.component.html',
+  styleUrl: './aichat.component.scss',
 })
 export class AichatComponent {
   /**
@@ -95,14 +120,16 @@ export class AichatComponent {
    */
   readonly MAX_MESSAGES_PER_CONVERSATION = 20;
 
-  private readonly STORAGE_KEY = "aichat.conversations.v1";
-  private readonly ACTIVE_CONVERSATION_STORAGE_KEY =
-    "aichat.activeConversationId.v1";
-  private readonly ACTIVE_SIDEBAR_TAB_STORAGE_KEY =
-    "aichat.activeSidebarTab.v1";
-  private readonly SIDEBAR_WIDTH_STORAGE_KEY = "aichat.sidebarWidth.v1";
+  private readonly STORAGE_KEY = 'aichat.conversations.v1';
+  private readonly ACTIVE_CONVERSATION_STORAGE_KEY = 'aichat.activeConversationId.v1';
+  private readonly ACTIVE_SIDEBAR_TAB_STORAGE_KEY = 'aichat.activeSidebarTab.v1';
+  private readonly SIDEBAR_WIDTH_STORAGE_KEY = 'aichat.sidebarWidth.v1';
   private readonly minSidebarWidthPx = 280;
   private readonly maxSidebarWidthPx = 520;
+  private readonly REPORT_CHAT_WIDTH_STORAGE_KEY = 'aichat.reportChatWidth.v1';
+  private readonly minReportChatWidthPx = 340;
+  /** Space the report setup column keeps when the chat column is widened. */
+  private readonly minReportSetupWidthPx = 320;
 
   icon = faEraser;
   edit = faPencil;
@@ -116,14 +143,17 @@ export class AichatComponent {
   public messageUserIcon = faUser;
   public messageSenderIcon = faUpRightAndDownLeftFromCenter;
   public reasoningIcon = faBrain;
+  public explorationChatIcon = faMagnifyingGlassChart;
+  public reportChatIcon = faFileLines;
+  public factIcon = faLightbulb;
+  public applySelectionIcon = faListCheck;
 
   private store = inject(Store);
 
   workflowStep$: Observable<WorkflowStep> = this.store.select(getWorkflowStep);
   workflowData$: Observable<any> = this.store.select(getWorkflowData);
-  savedQueries$: Observable<CachedExplorerPages[]>;
   onWorkflowStepChange: Subscription;
-  onSavedQueriesChange: Subscription;
+  onReportTemplatesChange: Subscription;
 
   public conversations: ChatConversation[] = [];
   public activeConversationId: string | null = null;
@@ -133,19 +163,47 @@ export class AichatComponent {
   public minimized: boolean = false;
 
   public editingConversationId: string | null = null;
-  public editingConversationTitle = "";
-  public activeSidebarTab: "chat" | "queries" = "chat";
+  public editingConversationTitle = '';
+  public activeSidebarTab: SidebarTab = 'chat';
+  public choosingChatType = false;
+
+  public templates: ReportTemplate[] = [];
+  public projects: Project[] = [];
+
+  // Current selected fact
+  fact: Fact | null = null;
+  visible: boolean = false;
+  /** The fact dialog's "Save to" box: a picked project, or the text typed into it. */
+  factProjectChoice: ProjectChoice | string | null = null;
+  factProjectSuggestions: ProjectChoice[] = [];
+  public facts: Fact[] = [];
+  public factGroups: FactGroup[] = [];
+  public expandedFactId: number | null = null;
+
+  /** True once the projects have loaded, so an empty list really means none. */
+  projectsLoaded = false;
+  /** The project Save as Fact defaults to; set when exploring for a report's facts. */
+  factProjectId: number | null = null;
+  /** The fact whose full query is open in the query dialog. */
+  queryFact: Fact | null = null;
+  queryVisible = false;
+  queryCopied = false;
   public highlightSavedQueryId: string | null = null;
   public highlightChatMessageId: string | null = null;
   public editingSavedQueryId: string | null = null;
-  public editingSavedQueryTitle = "";
+  public editingSavedQueryTitle = '';
   public sidebarWidthPx = this.loadSidebarWidth();
   // Rendered into index.html by the server (IndexHtmlController). Absent under `ng serve`.
   public appVersion: string | null = null;
   public appBuildTime: string | null = null;
   private resizingSidebar = false;
-  private markdownCache = new Map<string, string>();
-  private savedQueryIndexById = new Map<string, number>();
+  /**
+   * The width of a report chat's chat column, set by dragging its resize
+   * handle; null keeps the stylesheet's default width.
+   */
+  public reportChatWidthPx: number | null = this.loadReportChatWidth();
+  private resizingReportChat = false;
+  @ViewChild('chatMain') chatMain?: ElementRef<HTMLElement>;
 
   /**
    * Matches the `#/internalLocationInspect/<uri>` links that parseText()
@@ -159,49 +217,51 @@ export class AichatComponent {
    * to app.routes.ts down the line -- this hash is never meant to be routed,
    * only intercepted here and cleared.
    */
-  private static readonly LOCATION_HASH_PATTERN =
-    /^#\/internalLocationInspect\/(.+)$/;
+  private static readonly LOCATION_HASH_PATTERN = /^#\/internalLocationInspect\/(.+)$/;
 
-  @ViewChild("chatContainer") chatContainer?: ElementRef<HTMLElement>;
-  @ViewChild("messageInput") messageInput?: ElementRef<HTMLTextAreaElement>;
+  @ViewChild('chatContainer') chatContainer?: ElementRef<HTMLElement>;
+  @ViewChild('locationMenu') locationMenu?: Menu;
+
+  /** The Select / Inspect choices for the option link the user last clicked. */
+  public locationMenuItems: MenuItem[] = [];
+
+  /**
+   * The link text of each option of the ambiguous answer the user is
+   * choosing from, by URI, so a choice made in the inspector can be shown
+   * in the chat by the same name the chat gave it.
+   */
+  private disambiguationLabels = new Map<string, string>();
+  @ViewChild('messageInput') messageInput?: ElementRef<HTMLTextAreaElement>;
 
   constructor(
     private chatService: ChatService,
-    private explorerService: ExplorerService,
+    private explorerService: ExplorerCacheService,
     private errorService: ErrorService,
     private messageService: MessageService,
     private confirmationService: ConfirmationService,
-    private explorerSessionState: ExplorerSessionStateService,
-    private meta: Meta,
+    private reportService: ReportService,
+    private factService: FactService,
+    private projectService: ProjectService,
+    private meta: Meta
   ) {
-    this.savedQueries$ = this.explorerSessionState.savedQueries$;
-
     const versionTag = this.meta.getTag('name="app-version"');
     this.appVersion = versionTag?.content || null;
-    this.appBuildTime = versionTag?.dataset["buildTime"] || null;
+    this.appBuildTime = versionTag?.dataset['buildTime'] || null;
     this.activeSidebarTab = this.loadActiveSidebarTab();
-    this.onSavedQueriesChange = this.savedQueries$.subscribe((savedQueries) => {
-      this.savedQueryIndexById = new Map(
-        savedQueries.map((query, index) => [query.id, index + 1]),
-      );
-      this.refreshRenderedMessages();
-    });
 
     this.loadConversations();
     this.reconcilePendingJobs();
 
-    this.onWorkflowStepChange = combineLatest([
-      this.workflowStep$,
-      this.workflowData$,
-    ]).subscribe(([step, data]) => {
+    this.onWorkflowStepChange = combineLatest([this.workflowStep$, this.workflowData$]).subscribe(([step, data]) => {
       if (step === WorkflowStep.FullScreenChat && data != null) {
         const go = data as GeoObject;
         const conversation = this.activeConversation;
 
         if (conversation) {
-          conversation.draft = go.properties.uri;
-          this.saveConversations();
-          this.sendMessage();
+          const uri = go.properties.uri;
+          const label = this.disambiguationLabels.get(uri) ?? go.properties.label;
+
+          this.selectLocation(uri, label);
         }
       }
 
@@ -211,22 +271,27 @@ export class AichatComponent {
     // Handle the case where a location link's hash is already on the URL
     // when this component is (re)constructed, e.g. a hard refresh.
     this.handleLocationHashNavigation();
+
+    // Report templates arrive with the app's configuration.
+    this.onReportTemplatesChange = this.store.select(getReportTemplates).subscribe((templates) => {
+      this.templates = templates;
+    });
+
+    this.loadProjectsAndFacts();
   }
 
   ngOnDestroy(): void {
     this.onWorkflowStepChange.unsubscribe();
-    this.onSavedQueriesChange.unsubscribe();
+    this.onReportTemplatesChange.unsubscribe();
   }
 
-  @HostListener("window:hashchange")
+  @HostListener('window:hashchange')
   onLocationHashChange(): void {
     this.handleLocationHashNavigation();
   }
 
   private handleLocationHashNavigation(): void {
-    const match = AichatComponent.LOCATION_HASH_PATTERN.exec(
-      window.location.hash,
-    );
+    const match = AichatComponent.LOCATION_HASH_PATTERN.exec(window.location.hash);
 
     if (!match) {
       return;
@@ -236,11 +301,7 @@ export class AichatComponent {
     // "/internalLocationInspect/:uri" path), it's only ever meant to carry
     // this one click, and leaving it in place would stop a second click on
     // the same link from ever firing another hashchange event.
-    history.replaceState(
-      null,
-      "",
-      window.location.pathname + window.location.search,
-    );
+    history.replaceState(null, '', window.location.pathname + window.location.search);
 
     this.inspectLocationUri(decodeURIComponent(match[1]));
   }
@@ -252,7 +313,7 @@ export class AichatComponent {
     this.resizingSidebar = true;
   }
 
-  @HostListener("document:mousemove", ["$event"])
+  @HostListener('document:mousemove', ['$event'])
   onSidebarResize(event: MouseEvent): void {
     if (!this.resizingSidebar || !this.chatContainer) {
       return;
@@ -260,23 +321,62 @@ export class AichatComponent {
 
     const rect = this.chatContainer.nativeElement.getBoundingClientRect();
     const nextWidth = event.clientX - rect.left;
-    this.sidebarWidthPx = Math.min(
-      this.maxSidebarWidthPx,
-      Math.max(this.minSidebarWidthPx, nextWidth),
-    );
+    this.sidebarWidthPx = Math.min(this.maxSidebarWidthPx, Math.max(this.minSidebarWidthPx, nextWidth));
   }
 
-  @HostListener("document:mouseup")
+  @HostListener('document:mouseup')
   stopSidebarResize(): void {
     if (!this.resizingSidebar) {
       return;
     }
 
     this.resizingSidebar = false;
-    localStorage.setItem(
-      this.SIDEBAR_WIDTH_STORAGE_KEY,
-      this.sidebarWidthPx.toString(),
-    );
+    localStorage.setItem(this.SIDEBAR_WIDTH_STORAGE_KEY, this.sidebarWidthPx.toString());
+  }
+
+  startReportChatResize(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+
+    this.resizingReportChat = true;
+  }
+
+  @HostListener('document:mousemove', ['$event'])
+  onReportChatResize(event: MouseEvent): void {
+    if (!this.resizingReportChat || !this.chatMain) {
+      return;
+    }
+
+    const rect = this.chatMain.nativeElement.getBoundingClientRect();
+    const max = Math.max(this.minReportChatWidthPx, rect.width - this.minReportSetupWidthPx);
+
+    this.reportChatWidthPx = Math.min(max, Math.max(this.minReportChatWidthPx, rect.right - event.clientX));
+  }
+
+  @HostListener('document:mouseup')
+  stopReportChatResize(): void {
+    if (!this.resizingReportChat) {
+      return;
+    }
+
+    this.resizingReportChat = false;
+
+    if (this.reportChatWidthPx != null) {
+      localStorage.setItem(this.REPORT_CHAT_WIDTH_STORAGE_KEY, this.reportChatWidthPx.toString());
+    }
+  }
+
+  /** Double-clicking the handle goes back to the default width. */
+  resetReportChatWidth(): void {
+    this.reportChatWidthPx = null;
+    localStorage.removeItem(this.REPORT_CHAT_WIDTH_STORAGE_KEY);
+  }
+
+  private loadReportChatWidth(): number | null {
+    const raw = localStorage.getItem(this.REPORT_CHAT_WIDTH_STORAGE_KEY);
+    const width = raw == null ? NaN : Number(raw);
+
+    return Number.isFinite(width) ? Math.max(this.minReportChatWidthPx, width) : null;
   }
 
   private loadSidebarWidth(): number {
@@ -286,10 +386,7 @@ export class AichatComponent {
       return 300;
     }
 
-    return Math.min(
-      this.maxSidebarWidthPx,
-      Math.max(this.minSidebarWidthPx, raw),
-    );
+    return Math.min(this.maxSidebarWidthPx, Math.max(this.minSidebarWidthPx, raw));
   }
 
   get activeConversation(): ChatConversation | undefined {
@@ -297,7 +394,7 @@ export class AichatComponent {
   }
 
   get message(): string {
-    return this.activeConversation?.draft ?? "";
+    return this.activeConversation?.draft ?? '';
   }
 
   set message(value: string) {
@@ -320,41 +417,33 @@ export class AichatComponent {
   }
 
   private isMessageLimitReached(conversation: ChatConversation): boolean {
-    const userMessageCount = conversation.messages.filter(
-      (m) => m.sender === "user",
-    ).length;
+    const userMessageCount = conversation.messages.filter((m) => m.sender === 'user').length;
 
     return userMessageCount >= this.MAX_MESSAGES_PER_CONVERSATION;
   }
 
-  private saveConversations(): void {
+  /** Starts a new conversation of the same kind as the active one. */
+  startFreshConversation(): void {
+    this.newConversation(true, this.activeConversation?.type ?? 'exploration');
+  }
+
+  saveConversations(): void {
     try {
-      localStorage.setItem(
-        this.STORAGE_KEY,
-        JSON.stringify(this.conversations),
-      );
+      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.conversations));
 
       if (this.activeConversationId) {
-        localStorage.setItem(
-          this.ACTIVE_CONVERSATION_STORAGE_KEY,
-          this.activeConversationId,
-        );
+        localStorage.setItem(this.ACTIVE_CONVERSATION_STORAGE_KEY, this.activeConversationId);
       } else {
         localStorage.removeItem(this.ACTIVE_CONVERSATION_STORAGE_KEY);
       }
     } catch (error) {
-      console.warn(
-        "Failed to save AI chat conversations to localStorage",
-        error,
-      );
+      console.warn('Failed to save AI chat conversations to localStorage', error);
     }
   }
 
   private loadConversations(): void {
     const rawConversations = localStorage.getItem(this.STORAGE_KEY);
-    const rawActiveConversationId = localStorage.getItem(
-      this.ACTIVE_CONVERSATION_STORAGE_KEY,
-    );
+    const rawActiveConversationId = localStorage.getItem(this.ACTIVE_CONVERSATION_STORAGE_KEY);
 
     if (!rawConversations) {
       this.newDefaultConversation();
@@ -371,20 +460,21 @@ export class AichatComponent {
 
       this.conversations = conversations.map((c) => ({
         id: c.id ?? uuidv4(),
-        title: c.title ?? "New chat",
+        title: c.title ?? 'New chat',
         sessionId: c.sessionId ?? uuidv4(),
+        // Messages saved before `statements` existed don't have it
         messages: Array.isArray(c.messages)
-          ? c.messages.map((message) => parseText(message))
+          ? c.messages.map((message) => parseText({ ...message, statements: message.statements ?? [] }))
           : [],
-        draft: c.draft ?? "",
+        draft: c.draft ?? '',
         loading: false,
         createdAt: c.createdAt ?? Date.now(),
+        type: c.type === 'report' ? 'report' : 'exploration',
+        report: c.type === 'report' ? this.normalizeReportSelection(c.report) : undefined,
       }));
 
       const hasRealChatHistory = this.conversations.some(
-        (c) =>
-          c.messages.some((m) => m.purpose === "standard") ||
-          c.draft.trim().length > 0,
+        (c) => c.messages.some((m) => m.purpose === 'standard') || c.draft.trim().length > 0 || c.type === 'report'
       );
 
       if (!hasRealChatHistory) {
@@ -392,21 +482,14 @@ export class AichatComponent {
         return;
       }
 
-      const activeStillExists = this.conversations.some(
-        (c) => c.id === rawActiveConversationId,
-      );
+      const activeStillExists = this.conversations.some((c) => c.id === rawActiveConversationId);
 
-      this.activeConversationId = activeStillExists
-        ? rawActiveConversationId
-        : this.conversations[0].id;
+      this.activeConversationId = activeStillExists ? rawActiveConversationId : this.conversations[0].id;
 
       this.refreshRenderedMessages();
       this.saveConversations();
     } catch (error) {
-      console.warn(
-        "Failed to load AI chat conversations from localStorage",
-        error,
-      );
+      console.warn('Failed to load AI chat conversations from localStorage', error);
       this.resetStoredConversationsToDefault();
     }
   }
@@ -421,31 +504,11 @@ export class AichatComponent {
     this.newDefaultConversation();
   }
 
-  private renderMarkdown(text: string | undefined | null): string {
-    const source = text ?? "";
-    const cached = this.markdownCache.get(source);
-
-    if (cached != null) {
-      return cached;
-    }
-
-    const rendered = marked.parse(source, {
-      breaks: true,
-      gfm: true,
-    }) as string;
-
-    this.markdownCache.set(source, rendered);
-
-    return rendered;
-  }
-
   private refreshRenderedMessages(): void {
     const conversation = this.activeConversation;
 
     this.renderedMessages = conversation
-      ? [...conversation.messages]
-          .reverse()
-          .map((message) => this.buildRenderedMessage(conversation, message))
+      ? [...conversation.messages].reverse().map((message) => this.buildRenderedMessage(conversation, message))
       : [];
   }
 
@@ -461,43 +524,46 @@ export class AichatComponent {
     return msg.id;
   }
 
-  private buildRenderedMessage(
-    conversation: ChatConversation,
-    message: ChatMessage,
-  ): RenderedChatMessage {
+  private buildRenderedMessage(conversation: ChatConversation, message: ChatMessage): RenderedChatMessage {
     // parsedText (see chat.model.ts) is only set by parseText() (chat.state.ts);
     // messages that skip it -- the user's own text, or a loading/error
-    // placeholder -- fall back to the raw text.
-    const parsedText = message.parsedText ?? message.text ?? "";
+    // placeholder -- fall back to the raw text. A user message may carry a
+    // friendlier displayText (such as the name of an object they picked)
+    // in place of the text the agent was sent.
+    const parsedText = message.parsedText ?? message.displayText ?? message.text ?? '';
 
     return {
       ...message,
-      renderedHtml:
-        message.sender === "system"
-          ? this.renderMarkdown(parsedText)
-          : parsedText,
-      savedQueryIndex: message.mappable
-        ? this.getSavedQueryIndexForConversation(conversation, message)
-        : null,
+      renderedHtml: message.sender === 'system' ? renderMarkdown(parsedText) : parsedText,
     };
   }
 
-  newConversation(save = true): void {
+  /** Opens or closes the chooser for what kind of chat to create. */
+  toggleChatTypeChooser(): void {
+    this.choosingChatType = !this.choosingChatType;
+  }
+
+  newConversation(save = true, type: ChatType = 'exploration'): void {
     const id = uuidv4();
 
     const conversation: ChatConversation = {
       id,
-      title: "New chat",
+      title: type === 'report' ? 'New report' : 'New chat',
       sessionId: uuidv4(),
       messages: [],
-      draft: "",
+      draft: '',
       loading: false,
       createdAt: Date.now(),
+      type,
+      report: type === 'report' ? this.normalizeReportSelection(undefined) : undefined,
     };
 
     this.conversations.unshift(conversation);
     this.activeConversationId = id;
+    this.activeSidebarTab = 'chat';
+    this.choosingChatType = false;
     this.refreshRenderedMessages();
+    this.saveActiveSidebarTab();
 
     if (save) {
       this.saveConversations();
@@ -509,12 +575,13 @@ export class AichatComponent {
 
     const conversation: ChatConversation = {
       id,
-      title: "New chat",
+      title: 'New chat',
       sessionId: uuidv4(),
       messages: this.createDefaultMessages(),
-      draft: "",
+      draft: '',
       loading: false,
       createdAt: Date.now(),
+      type: 'exploration',
     };
 
     this.conversations.unshift(conversation);
@@ -528,29 +595,25 @@ export class AichatComponent {
 
   selectConversation(id: string): void {
     this.activeConversationId = id;
-    this.activeSidebarTab = "chat";
+    this.activeSidebarTab = 'chat';
     this.refreshRenderedMessages();
     this.saveActiveSidebarTab();
     this.saveConversations();
   }
 
-  setActiveSidebarTab(tab: "chat" | "queries"): void {
+  setActiveSidebarTab(tab: SidebarTab): void {
     this.activeSidebarTab = tab;
     this.saveActiveSidebarTab();
   }
 
-  private loadActiveSidebarTab(): "chat" | "queries" {
-    return localStorage.getItem(this.ACTIVE_SIDEBAR_TAB_STORAGE_KEY) ===
-      "queries"
-      ? "queries"
-      : "chat";
+  private loadActiveSidebarTab(): SidebarTab {
+    const stored = localStorage.getItem(this.ACTIVE_SIDEBAR_TAB_STORAGE_KEY);
+
+    return stored === 'queries' || stored === 'facts' ? stored : 'chat';
   }
 
   private saveActiveSidebarTab(): void {
-    localStorage.setItem(
-      this.ACTIVE_SIDEBAR_TAB_STORAGE_KEY,
-      this.activeSidebarTab,
-    );
+    localStorage.setItem(this.ACTIVE_SIDEBAR_TAB_STORAGE_KEY, this.activeSidebarTab);
   }
 
   deleteConversation(event: Event, id: string): void {
@@ -564,13 +627,13 @@ export class AichatComponent {
 
     this.confirmationService.confirm({
       target: event.currentTarget as EventTarget,
-      header: "Delete conversation?",
+      header: 'Delete conversation?',
       message: `Delete "${conversation.title}"? This cannot be undone.`,
-      icon: "pi pi-exclamation-triangle",
-      acceptLabel: "Delete",
-      rejectLabel: "Cancel",
-      acceptButtonStyleClass: "p-button-danger",
-      rejectButtonStyleClass: "p-button-secondary p-button-text",
+      icon: 'pi pi-exclamation-triangle',
+      acceptLabel: 'Delete',
+      rejectLabel: 'Cancel',
+      acceptButtonStyleClass: 'p-button-danger',
+      rejectButtonStyleClass: 'p-button-secondary p-button-text',
       accept: () => {
         this.confirmDeleteConversation(id);
       },
@@ -592,10 +655,7 @@ export class AichatComponent {
     this.saveConversations();
   }
 
-  startEditingConversationTitle(
-    event: Event,
-    conversation: ChatConversation,
-  ): void {
+  startEditingConversationTitle(event: Event, conversation: ChatConversation): void {
     event.stopPropagation();
 
     this.editingConversationId = conversation.id;
@@ -609,9 +669,7 @@ export class AichatComponent {
       return;
     }
 
-    const conversation = this.conversations.find(
-      (c) => c.id === this.editingConversationId,
-    );
+    const conversation = this.conversations.find((c) => c.id === this.editingConversationId);
 
     if (!conversation) {
       this.cancelConversationTitleEdit(event);
@@ -620,10 +678,10 @@ export class AichatComponent {
 
     const trimmed = this.editingConversationTitle.trim();
 
-    conversation.title = trimmed.length > 0 ? trimmed : "New chat";
+    conversation.title = trimmed.length > 0 ? trimmed : this.defaultTitle(conversation);
 
     this.editingConversationId = null;
-    this.editingConversationTitle = "";
+    this.editingConversationTitle = '';
 
     this.saveConversations();
   }
@@ -632,7 +690,7 @@ export class AichatComponent {
     event?.stopPropagation();
 
     this.editingConversationId = null;
-    this.editingConversationTitle = "";
+    this.editingConversationTitle = '';
   }
 
   private createDefaultMessages(): ChatMessage[] {
@@ -641,24 +699,31 @@ export class AichatComponent {
     return [];
   }
 
-  private updateConversationTitle(
-    conversation: ChatConversation,
-    text: string,
-  ): void {
-    if (conversation.title !== "New chat") {
+  private defaultTitle(conversation: ChatConversation): string {
+    return conversation.type === 'report' ? 'New report' : 'New chat';
+  }
+
+  private updateConversationTitle(conversation: ChatConversation, text: string): void {
+    if (conversation.title !== this.defaultTitle(conversation)) {
       return;
     }
 
     const trimmed = text.trim();
 
-    conversation.title =
-      trimmed.length > 28 ? trimmed.substring(0, 28) + "..." : trimmed;
+    conversation.title = trimmed.length > 28 ? trimmed.substring(0, 28) + '...' : trimmed;
   }
 
-  sendMessage(): void {
+  /**
+   * Sends the active conversation's draft, or `text` when given (which
+   * leaves the draft alone).
+   */
+  sendMessage(text?: string, displayText?: string): void {
     const conversation = this.activeConversation;
+    const fromDraft = text == null;
 
-    if (!conversation || conversation.loading || !conversation.draft.trim()) {
+    text = (text ?? conversation?.draft ?? '').trim();
+
+    if (!conversation || conversation.loading || !text) {
       return;
     }
 
@@ -666,33 +731,37 @@ export class AichatComponent {
       this.minimizeChat();
     }
 
-    const text = conversation.draft.trim();
-
     const message: ChatMessage = {
       id: uuidv4(),
-      sender: "user",
+      sender: 'user',
       text,
+      displayText,
       mappable: false,
       loading: false,
-      purpose: "standard",
+      purpose: 'standard',
+      statements: [],
     };
+
+    if (fromDraft) {
+      conversation.draft = '';
+      this.resetMessageInputHeight();
+    }
 
     // Everything said before this message: sent with it so the agent knows
     // the conversation (see ChatService.sendMessage).
     const history = [...conversation.messages];
 
-    conversation.draft = "";
     conversation.messages.push(message);
-    this.resetMessageInputHeight();
-    this.updateConversationTitle(conversation, text);
+    this.updateConversationTitle(conversation, displayText ?? text);
 
     const system: ChatMessage = {
       id: uuidv4(),
-      sender: "system",
-      text: "",
+      sender: 'system',
+      text: '',
       mappable: false,
       loading: true,
-      purpose: "standard",
+      purpose: 'standard',
+      statements: [],
     };
 
     conversation.messages.push(system);
@@ -705,27 +774,34 @@ export class AichatComponent {
     const systemMessageId = system.id;
     const sessionId = conversation.sessionId;
 
-    this.chatService
-      .sendMessage(sessionId, message, history, (statusUrl) => {
-        // Persist the job's status URL onto the placeholder message so that
-        // if the page is closed or reloaded before the job settles,
-        // reconcilePendingJobs() can resume polling it (or fail it cleanly)
-        // on the next boot instead of leaving a permanent busy spinner.
-        system.pendingStatusUrl = statusUrl;
-        this.saveConversations();
-      })
+    const request =
+      conversation.type === 'report'
+        ? this.chatService.assistant(sessionId, message, history, conversation.report, (statusUrl) => {
+            // Persist the job's status URL onto the placeholder message so that
+            // if the page is closed or reloaded before the job settles,
+            // reconcilePendingJobs() can resume polling it (or fail it cleanly)
+            // on the next boot instead of leaving a permanent busy spinner.
+            system.pendingStatusUrl = statusUrl;
+            this.saveConversations();
+          })
+        : this.chatService.sendMessage(sessionId, message, history, (statusUrl) => {
+            // Persist the job's status URL onto the placeholder message so that
+            // if the page is closed or reloaded before the job settles,
+            // reconcilePendingJobs() can resume polling it (or fail it cleanly)
+            // on the next boot instead of leaving a permanent busy spinner.
+            system.pendingStatusUrl = statusUrl;
+            this.saveConversations();
+          });
+
+    request
       .then((response) => {
-        const targetConversation = this.conversations.find(
-          (c) => c.id === conversationId,
-        );
+        const targetConversation = this.conversations.find((c) => c.id === conversationId);
 
         if (!targetConversation) {
           return;
         }
 
-        const index = targetConversation.messages.findIndex(
-          (m) => m.id === systemMessageId,
-        );
+        const index = targetConversation.messages.findIndex((m) => m.id === systemMessageId);
 
         if (index !== -1) {
           targetConversation.messages[index] = parseText({
@@ -736,6 +812,10 @@ export class AichatComponent {
             loading: false,
             location: response.location,
             reasoning: response.reasoning,
+            statements: response.statements ?? [],
+            mapStatement: response.mapStatement ?? null,
+            mapDescription: response.mapDescription ?? null,
+            reportSelection: response.reportSelection ?? null,
             pendingStatusUrl: undefined,
           });
 
@@ -744,26 +824,23 @@ export class AichatComponent {
         }
       })
       .catch((error) => {
+        console.log('Error', error);
         this.errorService.handleError(error);
 
-        const targetConversation = this.conversations.find(
-          (c) => c.id === conversationId,
-        );
+        const targetConversation = this.conversations.find((c) => c.id === conversationId);
 
         if (!targetConversation) {
           return;
         }
 
-        const index = targetConversation.messages.findIndex(
-          (m) => m.id === systemMessageId,
-        );
+        const index = targetConversation.messages.findIndex((m) => m.id === systemMessageId);
 
         if (index !== -1) {
           targetConversation.messages[index] = {
             ...system,
-            text: "An error occurred",
+            text: 'An error occurred',
             loading: false,
-            purpose: "info",
+            purpose: 'info',
             pendingStatusUrl: undefined,
           };
 
@@ -772,9 +849,7 @@ export class AichatComponent {
         }
       })
       .finally(() => {
-        const targetConversation = this.conversations.find(
-          (c) => c.id === conversationId,
-        );
+        const targetConversation = this.conversations.find((c) => c.id === conversationId);
 
         if (targetConversation) {
           targetConversation.loading = false;
@@ -816,11 +891,7 @@ export class AichatComponent {
       }
 
       if (stuckMessage.pendingStatusUrl) {
-        this.resumePendingMessage(
-          conversation,
-          stuckMessage,
-          stuckMessage.pendingStatusUrl,
-        );
+        this.resumePendingMessage(conversation, stuckMessage, stuckMessage.pendingStatusUrl);
       } else {
         conversation.loading = false;
         this.failStuckMessage(conversation, stuckMessage);
@@ -834,26 +905,17 @@ export class AichatComponent {
     }
   }
 
-  private resumePendingMessage(
-    conversation: ChatConversation,
-    message: ChatMessage,
-    statusUrl: string,
-  ): void {
+  private resumePendingMessage(conversation: ChatConversation, message: ChatMessage, statusUrl: string): void {
     conversation.loading = true;
     this.refreshRenderedMessages();
 
     this.chatService
       .resumePrompt(statusUrl)
       .then((response) => {
-        const index = conversation.messages.findIndex(
-          (m) => m.id === message.id,
-        );
+        const index = conversation.messages.findIndex((m) => m.id === message.id);
 
         if (index !== -1) {
-          conversation.messages[index] = parseText({
-            ...response,
-            id: message.id,
-          });
+          conversation.messages[index] = parseText({ ...response, id: message.id });
         }
       })
       .catch((error) => {
@@ -871,10 +933,7 @@ export class AichatComponent {
       });
   }
 
-  private failStuckMessage(
-    conversation: ChatConversation,
-    message: ChatMessage,
-  ): void {
+  private failStuckMessage(conversation: ChatConversation, message: ChatMessage): void {
     const index = conversation.messages.findIndex((m) => m.id === message.id);
 
     if (index === -1) {
@@ -883,23 +942,19 @@ export class AichatComponent {
 
     conversation.messages[index] = {
       ...message,
-      text: "This request was interrupted and could not be completed. Please try again.",
+      text: 'This request was interrupted and could not be completed. Please try again.',
       loading: false,
-      purpose: "info",
+      purpose: 'info',
       pendingStatusUrl: undefined,
     };
   }
 
   minimizeChat(): void {
     if (!this.minimized) {
-      this.store.dispatch(
-        ExplorerActions.setWorkflowStep({ step: WorkflowStep.MinimizeChat }),
-      );
+      this.store.dispatch(ExplorerActions.setWorkflowStep({ step: WorkflowStep.MinimizeChat }));
       this.minimized = true;
     } else {
-      this.store.dispatch(
-        ExplorerActions.setWorkflowStep({ step: WorkflowStep.MapAndResults }),
-      );
+      this.store.dispatch(ExplorerActions.setWorkflowStep({ step: WorkflowStep.MapAndResults }));
       this.minimized = false;
     }
   }
@@ -908,207 +963,44 @@ export class AichatComponent {
     this.newConversation();
   }
 
-  viewCachedQuery(query: CachedExplorerPages): void {
-    this.store.dispatch(
-      ExplorerActions.showPagesOnMap({
-        pages: query.pages,
-        zoomMap: true,
-        step: WorkflowStep.MapAndResults,
-        data: { pageCacheId: query.id },
-      }),
-    );
-  }
-
-  openSavedQueryChat(query: CachedExplorerPages): void {
-    if (this.editingSavedQueryId === query.id) {
-      return;
-    }
-
-    const target = this.findMappableMessageForQueryId(query.id);
-
-    if (!target) {
-      this.viewCachedQuery(query);
-      return;
-    }
-
-    this.activeConversationId = target.conversation.id;
-    this.refreshRenderedMessages();
-    this.saveConversations();
-    this.scrollToChatMessage(target.message.id);
-  }
-
-  startEditingSavedQueryTitle(event: Event, query: CachedExplorerPages): void {
-    event.stopPropagation();
-
-    if (this.editingSavedQueryId === query.id) {
-      this.cancelSavedQueryTitleEdit();
-      return;
-    }
-
-    this.editingSavedQueryId = query.id;
-    this.editingSavedQueryTitle = query.title;
-  }
-
-  saveSavedQueryTitle(event: Event, query: CachedExplorerPages): void {
-    event.stopPropagation();
-
-    const title = this.editingSavedQueryTitle.trim();
-
-    if (!title) {
-      return;
-    }
-
-    this.explorerSessionState.renameSavedPages(query.id, title);
-    this.editingSavedQueryId = null;
-    this.editingSavedQueryTitle = "";
-  }
-
-  cancelSavedQueryTitleEdit(event?: Event): void {
-    event?.stopPropagation();
-
-    this.editingSavedQueryId = null;
-    this.editingSavedQueryTitle = "";
-  }
-
-  deleteCachedQuery(event: Event, query: CachedExplorerPages): void {
-    event.stopPropagation();
-
-    this.confirmationService.confirm({
-      target: event.currentTarget as EventTarget,
-      header: "Delete query?",
-      message: `Delete "${query.title}" from saved queries?`,
-      icon: "pi pi-exclamation-triangle",
-      acceptLabel: "Delete",
-      rejectLabel: "Cancel",
-      acceptButtonStyleClass: "p-button-danger",
-      rejectButtonStyleClass: "p-button-secondary p-button-text",
-      accept: () => {
-        this.explorerSessionState.deleteCachedPages(query.id);
-      },
-    });
-  }
-
   formatQueryDate(query: CachedExplorerPages): string {
     return new Date(query.updatedAt).toLocaleString();
   }
 
   formatQueryMeta(query: CachedExplorerPages): string {
-    const total = query.pages.reduce(
-      (sum, page) => sum + (page.count ?? page.locations?.length ?? 0),
-      0,
-    );
+    const total = query.pages.reduce((sum, page) => sum + (page.count ?? page.locations?.length ?? 0), 0);
 
-    return `${total} result${total === 1 ? "" : "s"}`;
+    return `${total} result${total === 1 ? '' : 's'}`;
   }
 
-  getMessageQueryId(message: ChatMessage): string | null {
-    const history = this.getMappableHistory(message);
-
-    return history
-      ? this.explorerSessionState.getOrCreateLocationsRequestId(history, 0, 100)
-      : null;
+  /**
+   * True when the agent flagged the message as mappable. Mappable messages
+   * carry a map statement, which mapIt runs directly; older messages without
+   * one fall back to the map-it agent.
+   */
+  isMappable(message: ChatMessage): boolean {
+    return message.mappable;
   }
 
-  private getSavedQueryIndexForConversation(
-    conversation: ChatConversation,
-    message: ChatMessage,
-  ): number | null {
-    const history = this.getMappableHistoryForConversation(
-      conversation,
-      message,
-    );
+  /**
+   * Fetches the pages to draw on the map for a message. Messages with a map
+   * statement run it directly. Older messages without one fall back to having
+   * the map-it agent generate SPARQL from the conversation history.
+   */
+  private fetchMapPages(message: ChatMessage): Promise<CachedPageResult> | null {
+    const statement = message.mapStatement;
 
-    if (!history) {
-      return null;
+    if (statement) {
+      return this.explorerService.getPage(statement, null, 0, 100);
     }
 
-    const queryId = this.explorerSessionState.getOrCreateLocationsRequestId(
-      history,
-      0,
-      100,
-    );
-
-    return this.savedQueryIndexById.get(queryId) ?? null;
-  }
-
-  saveOrScrollQuery(event: Event, message: ChatMessage): void {
-    event.stopPropagation();
-
-    const queryId = this.getMessageQueryId(message);
-
-    if (!queryId) {
-      return;
-    }
-
-    const savedIndex = this.explorerSessionState.getSavedQueryIndex(queryId);
-
-    if (savedIndex != null) {
-      this.scrollToSavedQuery(queryId);
-      return;
-    }
-
-    const cached = this.explorerSessionState.getCachedPages(queryId);
-
-    if (cached) {
-      this.explorerSessionState.saveCachedPages(queryId);
-      this.scrollToSavedQuery(queryId);
-      return;
-    }
-
-    const history = this.getMappableHistory(message);
-
-    if (!history) {
-      return;
-    }
-
-    this.mapLoading = true;
-
-    this.chatService
-      .getLocations(history, 0, 100)
-      .then((pages) => {
-        if (!this.explorerSessionState.hasResults(pages)) {
-          this.messageService.add({
-            key: "explorer",
-            severity: "info",
-            summary: "Info",
-            detail: "The query did not return any results!",
-            sticky: true,
-          });
-          return;
-        }
-
-        this.explorerSessionState.saveCachedPages(queryId);
-        this.scrollToSavedQuery(queryId);
-      })
-      .catch((error) => this.errorService.handleError(error))
-      .finally(() => {
-        this.mapLoading = false;
-      });
-  }
-
-  scrollToSavedQuery(queryId: string): void {
-    this.activeSidebarTab = "queries";
-    this.saveActiveSidebarTab();
-
-    requestAnimationFrame(() => {
-      const el = document.getElementById(this.savedQueryElementId(queryId));
-      el?.scrollIntoView({ block: "center", behavior: "smooth" });
-
-      if (el) {
-        this.highlightSavedQueryId = queryId;
-        window.setTimeout(() => {
-          if (this.highlightSavedQueryId === queryId) {
-            this.highlightSavedQueryId = null;
-          }
-        }, 1400);
-      }
-    });
+    return null;
   }
 
   scrollToChatMessage(messageId: string): void {
     requestAnimationFrame(() => {
       const el = document.getElementById(this.chatMessageElementId(messageId));
-      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 
       if (el) {
         this.highlightChatMessageId = messageId;
@@ -1129,114 +1021,39 @@ export class AichatComponent {
     return `chat-message-${messageId}`;
   }
 
-  private findMappableMessageForQueryId(
-    queryId: string,
-  ): { conversation: ChatConversation; message: ChatMessage } | null {
-    for (const conversation of this.conversations) {
-      const mappableMessages = conversation.messages.filter(
-        (message) => message.mappable,
-      );
-
-      for (const message of mappableMessages) {
-        const history = this.getMappableHistoryForConversation(
-          conversation,
-          message,
-        );
-
-        if (!history) {
-          continue;
-        }
-
-        const messageQueryId =
-          this.explorerSessionState.getOrCreateLocationsRequestId(
-            history,
-            0,
-            100,
-          );
-
-        if (messageQueryId === queryId) {
-          return { conversation, message };
-        }
-      }
-    }
-
-    return null;
-  }
-
-  private getMappableHistory(message: ChatMessage): ChatMessage[] | null {
-    const conversation = this.activeConversation;
-
-    if (!conversation) {
-      return null;
-    }
-
-    return this.getMappableHistoryForConversation(conversation, message);
-  }
-
-  private getMappableHistoryForConversation(
-    conversation: ChatConversation,
-    message: ChatMessage,
-  ): ChatMessage[] | null {
-    const index = conversation.messages.findIndex((m) => m.id === message.id);
-
-    if (index === -1) {
-      return null;
-    }
-
-    return conversation.messages
-      .slice(0, index + 1)
-      .filter((m) => m.purpose === "standard");
-  }
-
   mapIt(message: ChatMessage): void {
-    const conversation = this.activeConversation;
+    const request = this.fetchMapPages(message);
 
-    if (!conversation) {
-      return;
-    }
-
-    const history = this.getMappableHistory(message);
-
-    if (!history) {
+    if (!request) {
       return;
     }
 
     this.mapLoading = true;
 
-    this.chatService
-      .getLocations(history, 0, 100)
-      .then((pages) => {
-        let total = pages.map((p) => p.count).reduce((a, b) => a + b, 0);
+    request
+      .then(({ pageCacheId, page }) => {
+        let total = page.count;
 
         if (total === 0) {
           this.messageService.add({
-            key: "explorer",
-            severity: "info",
-            summary: "Info",
-            detail: "The query did not return any results!",
+            key: 'explorer',
+            severity: 'info',
+            summary: 'Info',
+            detail: 'The query did not return any results!',
             sticky: true,
           });
           return;
         }
 
-        const step = message.ambiguous
-          ? WorkflowStep.DisambiguateObject
-          : WorkflowStep.MapAndResults;
-
-        const pageCacheId =
-          this.explorerSessionState.getOrCreateLocationsRequestId(
-            history,
-            0,
-            100,
-          );
+        const step = message.ambiguous ? WorkflowStep.DisambiguateObject : WorkflowStep.MapAndResults;
 
         this.store.dispatch(
           ExplorerActions.showPagesOnMap({
-            pages,
+            pages: [page],
             zoomMap: true,
             step,
             data: { pageCacheId },
-          }),
+          })
         );
       })
       .catch((error) => this.errorService.handleError(error))
@@ -1250,30 +1067,16 @@ export class AichatComponent {
 
     this.explorerService
       .fullTextLookup(message.location!)
-      .then((page) => {
-        const pageCacheId =
-          this.explorerSessionState.getOrCreateFullTextLookupId(
-            message.location!,
-          );
-        this.explorerSessionState.cachePages(
-          [page],
-          "full-text-disambiguation",
-          pageCacheId,
-          message.location,
-        );
-
+      .then(({ pageCacheId, page }) => {
         this.store.dispatch(
           ExplorerActions.setPages({
             pages: [page],
             zoomMap: true,
-          }),
+          })
         );
 
         this.store.dispatch(
-          ExplorerActions.setWorkflowStep({
-            step: WorkflowStep.DisambiguateObject,
-            data: { pageCacheId },
-          }),
+          ExplorerActions.setWorkflowStep({ step: WorkflowStep.DisambiguateObject, data: { pageCacheId } })
         );
       })
       .catch((error) => this.errorService.handleError(error))
@@ -1290,7 +1093,7 @@ export class AichatComponent {
         pages: [
           {
             locations: [],
-            statement: "",
+            statement: '',
             type: null,
             limit: 100,
             offset: 0,
@@ -1298,14 +1101,14 @@ export class AichatComponent {
           },
         ],
         zoomMap: false,
-      }),
+      })
     );
 
     if (conversation) {
       conversation.messages = [];
       conversation.sessionId = uuidv4();
-      conversation.draft = "";
-      conversation.title = "New chat";
+      conversation.draft = '';
+      conversation.title = this.defaultTitle(conversation);
       conversation.loading = false;
     }
 
@@ -1314,7 +1117,7 @@ export class AichatComponent {
   }
 
   onMessageKeydown(event: KeyboardEvent): void {
-    if (event.key !== "Enter" || event.shiftKey) {
+    if (event.key !== 'Enter' || event.shiftKey) {
       return;
     }
 
@@ -1326,19 +1129,89 @@ export class AichatComponent {
   }
 
   resizeMessageInput(textarea: HTMLTextAreaElement): void {
-    textarea.style.height = "auto";
+    textarea.style.height = 'auto';
     textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
+    textarea.style.overflowY = textarea.scrollHeight > 180 ? 'auto' : 'hidden';
   }
 
   private resetMessageInputHeight(): void {
     requestAnimationFrame(() => {
       if (this.messageInput?.nativeElement) {
-        this.messageInput.nativeElement.style.height = "auto";
+        this.messageInput.nativeElement.style.height = 'auto';
       }
     });
   }
 
-  private inspectLocationUri(uri: string): void {
+  /**
+   * Clicking an option of the latest, still unanswered ambiguous answer asks
+   * whether to select it right away or inspect it first. Links anywhere else
+   * are left to their href, which inspects (see handleLocationHashNavigation).
+   */
+  onMessageContentClick(event: MouseEvent, msg: RenderedChatMessage, last: boolean): void {
+    if (!msg.ambiguous || !last || this.activeConversation?.loading) {
+      return;
+    }
+
+    const anchor = (event.target as HTMLElement | null)?.closest('a');
+    const match = AichatComponent.LOCATION_HASH_PATTERN.exec(anchor?.getAttribute('href') ?? '');
+
+    if (!anchor || !match || !this.locationMenu) {
+      return;
+    }
+
+    event.preventDefault();
+
+    const uri = decodeURIComponent(match[1]);
+    const label = anchor.textContent?.trim() || uri;
+    const options = this.locationLinks(event.currentTarget as HTMLElement);
+
+    this.locationMenuItems = [
+      // The menu covers part of the list, so the choice to use it names it.
+      { label: `Use ${label}`, command: () => this.selectLocation(uri, label) },
+      { label: 'Inspect', command: () => this.inspectLocationUri(uri, options) },
+    ];
+
+    // The menu opens beside whatever element the event names as its
+    // currentTarget: give it the link rather than the whole message.
+    if (this.locationMenu.visible) {
+      this.locationMenu.hide();
+    }
+
+    this.locationMenu.show({ currentTarget: anchor });
+  }
+
+  /** The URI and link text of each location link inside `container`. */
+  private locationLinks(container: HTMLElement): Map<string, string> {
+    const links = new Map<string, string>();
+
+    container.querySelectorAll('a').forEach((a) => {
+      const match = AichatComponent.LOCATION_HASH_PATTERN.exec(a.getAttribute('href') ?? '');
+
+      if (match) {
+        const uri = decodeURIComponent(match[1]);
+        links.set(uri, a.textContent?.trim() || uri);
+      }
+    });
+
+    return links;
+  }
+
+  /**
+   * Answers an ambiguous question with the chosen object. The agent gets its
+   * URI, which identifies it exactly; the chat shows its name.
+   */
+  private selectLocation(uri: string, label: string): void {
+    this.disambiguationLabels.clear();
+    this.sendMessage(uri, label);
+  }
+
+  /**
+   * Opens `uri` in the inspector. `options` are the options of the ambiguous
+   * answer it was picked from, if any: the inspector then offers to select
+   * whichever of them is inspected.
+   */
+  private inspectLocationUri(uri: string, options?: Map<string, string>): void {
+    this.disambiguationLabels = new Map(options ?? []);
     this.mapLoading = true;
 
     this.explorerService
@@ -1349,12 +1222,385 @@ export class AichatComponent {
             step: WorkflowStep.InspectObject,
             data: geoObject,
             zoomMap: true,
-          }),
+            disambiguationCandidates: [...this.disambiguationLabels.keys()],
+          })
         );
       })
       .catch((error) => this.errorService.handleError(error))
       .finally(() => {
         this.mapLoading = false;
       });
+  }
+
+  /*
+   * Report generation chats (the setup panel is ReportSetupComponent)
+   */
+
+  get isReportChat(): boolean {
+    return this.activeConversation?.type === 'report';
+  }
+
+  get activeReport(): ReportSelection | undefined {
+    return this.activeConversation?.report;
+  }
+
+  get messagePlaceholder(): string {
+    if (!this.isReportChat) {
+      return 'Type a message...';
+    }
+
+    return this.isReportSetupIncomplete(this.activeConversation)
+      ? 'Describe your report...'
+      : 'Ask the report assistant...';
+  }
+
+  /**
+   * Replaces the report setup with the selection the report assistant
+   * proposed in a message, after asking when that would discard the user's
+   * own assignments or notes.
+   */
+  applyReportSelection(event: Event, message: ChatMessage): void {
+    const report = this.activeReport;
+    const proposal = message.reportSelection;
+
+    if (!report || !proposal) {
+      return;
+    }
+
+    const apply = () => {
+      report.templateId = proposal.templateId;
+      report.projectId = proposal.projectId;
+      report.factIds = [...proposal.factIds];
+      report.sectionFacts = Object.fromEntries(
+        Object.entries(proposal.sectionFacts).map(([name, ids]) => [name, [...ids]])
+      );
+      report.sectionNotes = { ...proposal.sectionNotes };
+
+      this.saveConversations();
+    };
+
+    const hasWork =
+      report.factIds.length > 0 || Object.values(report.sectionNotes).some((notes) => notes.trim().length > 0);
+
+    if (!hasWork) {
+      apply();
+      return;
+    }
+
+    this.confirmationService.confirm({
+      target: event.currentTarget as EventTarget,
+      header: 'Replace report setup?',
+      message: "This replaces the report's facts, section assignments and notes with the assistant's proposal.",
+      icon: 'pi pi-exclamation-triangle',
+      acceptLabel: 'Replace',
+      rejectLabel: 'Cancel',
+      rejectButtonStyleClass: 'p-button-secondary p-button-text',
+      accept: apply,
+    });
+  }
+
+  private normalizeReportSelection(selection: Partial<ReportSelection> | undefined): ReportSelection {
+    return {
+      templateId: selection?.templateId ?? null,
+      projectId: selection?.projectId ?? null,
+      factIds: Array.isArray(selection?.factIds) ? [...selection!.factIds] : [],
+      sectionFacts: { ...(selection?.sectionFacts ?? {}) },
+      sectionNotes: { ...(selection?.sectionNotes ?? {}) },
+    };
+  }
+
+  /** True when the report has a template and a project that still exists. */
+  private hasTemplateAndProject(report: ReportSelection | undefined): boolean {
+    const projectId = report?.projectId;
+
+    return !!report?.templateId && projectId != null && this.projects.some((p) => p.id === projectId);
+  }
+
+  private isReportSetupIncomplete(conversation: ChatConversation | undefined): boolean {
+    if (conversation?.type !== 'report') {
+      return false;
+    }
+
+    return !this.hasTemplateAndProject(conversation.report) || conversation.messages.length === 0;
+  }
+
+  onProjectCreated(project: Project): void {
+    this.projects = [project, ...this.projects.filter((p) => p.id !== project.id)];
+  }
+
+  /**
+   * Starts a data exploration chat to find facts for a report's project.
+   * Save as Fact then defaults to that project.
+   */
+  exploreForFacts(projectId: number | null): void {
+    this.factProjectId = projectId;
+    this.newConversation(true, 'exploration');
+  }
+
+  /** Asks the report agent to write the report from the current setup. */
+  generateReport(): void {
+    const conversation = this.activeConversation;
+    const report = this.activeReport;
+
+    if (!conversation || !report || this.loading || !this.hasTemplateAndProject(report)) {
+      return;
+    }
+
+    // Disables the Generate button while the job runs.
+    conversation.loading = true;
+
+    this.reportService
+      .generate(report)
+      .then((pdf) => this.downloadBlob(pdf, 'report.pdf'))
+      .catch((error) => this.errorService.handleError(error))
+      .finally(() => (conversation.loading = false));
+  }
+
+  /** Saves `blob` to the user's machine as `filename`. */
+  private downloadBlob(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    // Revoke on the next tick so the browser has started the download first.
+    setTimeout(() => URL.revokeObjectURL(url));
+  }
+
+  toggleFactDetails(fact: Fact): void {
+    this.expandedFactId = this.expandedFactId === fact.id ? null : (fact.id ?? null);
+  }
+
+  /** A fact's answer text, rendered from markdown like the chat message it came from. */
+  factHtml(fact: Fact): string {
+    return renderMarkdown(fact.text);
+  }
+
+  /** Opens a fact's full query in a dialog; the card shows only its first lines. */
+  showFactQuery(event: Event, fact: Fact): void {
+    event.stopPropagation();
+
+    this.queryFact = fact;
+    this.queryCopied = false;
+    this.queryVisible = true;
+  }
+
+  copyFactQuery(): void {
+    if (this.queryFact != null) {
+      navigator.clipboard
+        .writeText(this.factStatements(this.queryFact))
+        .then(() => (this.queryCopied = true))
+        .catch((error) => this.errorService.handleError(error));
+    }
+  }
+
+  factStatements(fact: Fact): string {
+    return (fact.statements ?? []).join('\n\n');
+  }
+
+  deleteFact(event: Event, fact: Fact): void {
+    event.stopPropagation();
+
+    this.confirmationService.confirm({
+      target: event.currentTarget as EventTarget,
+      header: 'Delete fact?',
+      message: `Delete "${fact.name}"? Reports will no longer be able to use it.`,
+      icon: 'pi pi-exclamation-triangle',
+      acceptLabel: 'Delete',
+      rejectLabel: 'Cancel',
+      acceptButtonStyleClass: 'p-button-danger',
+      rejectButtonStyleClass: 'p-button-secondary p-button-text',
+      accept: () => {
+        const id = fact.id;
+
+        if (id == null) {
+          return;
+        }
+
+        this.factService
+          .delete(id)
+          .then(() => {
+            this.facts = this.facts.filter((f) => f.id !== id);
+            this.factGroups = this.groupFactsByProject(this.facts);
+
+            for (const conversation of this.conversations) {
+              if (conversation.report) {
+                removeFactFromSelection(conversation.report, id);
+              }
+            }
+
+            this.saveConversations();
+          })
+          .catch((error) => this.errorService.handleError(error));
+      },
+    });
+  }
+
+  private groupFactsByProject(facts: Fact[]): FactGroup[] {
+    const groups = new Map<number, FactGroup>();
+
+    for (const fact of facts) {
+      const projectId = fact.projectId ?? -1;
+      let group = groups.get(projectId);
+
+      if (!group) {
+        group = { projectId, projectName: fact.projectName ?? '', facts: [] };
+        groups.set(projectId, group);
+      }
+
+      group.facts.push(fact);
+    }
+
+    return [...groups.values()];
+  }
+
+  createFact(event: Event, message: ChatMessage): void {
+    event.stopPropagation();
+
+    this.fact = {
+      name: '',
+      description: '',
+      projectId: null,
+      projectName: '',
+      statements: message.statements,
+      mapStatement: message.mapStatement ?? null,
+      text: message.text,
+    };
+
+    const preferred =
+      this.projects.find((p) => p.id != null && p.id === this.factProjectId) ?? this.projects.find((p) => p.id != null);
+    this.factProjectChoice = preferred ? { id: preferred.id!, name: preferred.name } : null;
+    this.visible = true;
+  }
+
+  /** The answer the fact dialog's fact was saved from, as HTML. */
+  get factTextHtml(): string {
+    return renderMarkdown(this.fact?.text);
+  }
+
+  /**
+   * Fills the "Save to" suggestions: the projects whose names contain the
+   * query, plus an option to create a project with that name if none has it.
+   */
+  searchFactProjects(query: string): void {
+    const name = query.trim();
+    const lower = name.toLowerCase();
+    const matches: ProjectChoice[] = this.projects
+      .filter((p) => p.id != null && p.name.toLowerCase().includes(lower))
+      .map((p) => ({ id: p.id!, name: p.name }));
+    const exists = this.projects.some((p) => p.name.toLowerCase() === lower);
+
+    this.factProjectSuggestions = name && !exists ? [...matches, { id: null, name }] : matches;
+  }
+
+  /**
+   * The project the fact dialog will save to. Typed text that names an
+   * existing project means that project; other text means a new project.
+   */
+  get factProject(): ProjectChoice | null {
+    const choice = this.factProjectChoice;
+
+    if (choice == null || typeof choice !== 'string') {
+      return choice;
+    }
+
+    const name = choice.trim();
+    const existing = this.projects.find((p) => p.id != null && p.name.toLowerCase() === name.toLowerCase());
+
+    return existing ? { id: existing.id!, name: existing.name } : name ? { id: null, name } : null;
+  }
+
+  /** True when saving the fact dialog will also create a project. */
+  get factCreatesProject(): boolean {
+    return this.fact?.id == null && this.factProject != null && this.factProject.id == null;
+  }
+
+  /**
+   * Opens the fact dialog to rename a fact or change its description. The
+   * dialog edits a copy, and hides the project; the text and statements the
+   * fact was saved from are sent back unchanged.
+   */
+  editFact(event: Event, fact: Fact): void {
+    event.stopPropagation();
+
+    this.fact = { ...fact, statements: [...(fact.statements ?? [])] };
+    this.visible = true;
+  }
+
+  viewFact(event: Event, fact: Fact): void {
+    event.stopPropagation();
+
+    const message: ChatMessage = {
+      id: fact.id!.toString(),
+      sender: 'system',
+      text: fact.text,
+      mappable: true,
+      ambiguous: false,
+      parsedText: fact.text,
+      purpose: 'standard',
+      statements: fact.statements,
+      mapStatement: fact.mapStatement,
+    };
+
+    this.mapIt(message);
+  }
+
+  saveFact(): void {
+    if (this.fact != null && this.fact.id == null) {
+      const project = this.factProject;
+
+      if (project == null) {
+        return;
+      }
+
+      this.fact.projectId = project.id;
+      this.fact.projectName = project.id == null ? project.name : '';
+    }
+
+    if (this.fact != null) {
+      this.factService
+        .save(this.fact)
+        .then(() => {
+          this.fact = null;
+          this.visible = false;
+
+          this.loadProjectsAndFacts();
+        })
+        .catch((error) => this.errorService.handleError(error));
+    }
+  }
+
+  /**
+   * Loads the projects and every project's facts. Both the report wizard and
+   * the Facts tab use these; the Save as Fact dialog uses the projects.
+   */
+  loadProjectsAndFacts(): Promise<void> {
+    return this.projectService
+      .getAll()
+      .then((projects) => {
+        this.projects = projects;
+        this.projectsLoaded = true;
+
+        return Promise.all(
+          projects
+            .filter((p) => p.id != null)
+            .map((p) =>
+              this.factService
+                .getByProject(p.id!)
+                .then((facts) =>
+                  facts.map((f) => ({ ...f, projectId: f.projectId ?? p.id, projectName: f.projectName ?? p.name }))
+                )
+            )
+        );
+      })
+      .then((factsByProject) => {
+        this.facts = factsByProject.flat();
+        this.factGroups = this.groupFactsByProject(this.facts);
+      })
+      .catch((error) => this.errorService.handleError(error));
   }
 }

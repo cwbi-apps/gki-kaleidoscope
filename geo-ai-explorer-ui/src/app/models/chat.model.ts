@@ -4,24 +4,59 @@
  * Licensed under the MIT License. See the LICENSE file in the project root
  * for full license information.
  */
-import { GeoObject } from "./geoobject.model";
+import { GeoObject } from './geoobject.model';
+import { ReportSelection } from './report.model';
 
 export interface ChatMessage {
-  id: string
+  id: string;
   sender: 'user' | 'system';
   text: string;
+
+  /**
+   * What the chat shows in place of `text`, on a user message whose text is
+   * meant for the agent rather than the reader: picking one option of an
+   * ambiguous answer sends its URI but shows its name.
+   */
+  displayText?: string;
+
   mappable: boolean;
   ambiguous?: boolean;
   location?: string;
   parsedText?: string;
   loading?: boolean;
-  purpose: 'info' | 'standard'
+  purpose: 'info' | 'standard';
+  statements: string[];
+
+  /**
+   * SPARQL, written by the chat agent alongside its answer, returning the
+   * lowest-level objects the answer is based on (with geometries) so the
+   * user can visually audit it on a map. Only present when the agent set
+   * mapIt (mappable); absent on messages saved before this field existed.
+   */
+  mapStatement?: string | null;
+
+  /**
+   * One sentence from the chat agent saying which locations the map
+   * statement shows, such as "Structures at risk under No Mitigation but not
+   * the Combo Plan". Shown as the tooltip of the View on Map button; absent
+   * on older messages.
+   */
+  mapDescription?: string | null;
+
   /**
    * Optional chain-of-thought / rationale the model produced alongside its
    * answer. When present, the UI surfaces it via a hover popup instead of
    * showing it inline with the response.
    */
   reasoning?: string;
+
+  /**
+   * A first pass of the report's setup that the report assistant proposed,
+   * already checked by the server. The message offers to apply it to the
+   * report setup panel. Only on report assistant answers.
+   */
+  reportSelection?: ReportSelection | null;
+
   /**
    * Set only while `loading` is true, on the placeholder message created
    * for an in-flight chat/prompt job. Points at that job's status endpoint
@@ -43,6 +78,10 @@ export interface ServerChatResponse {
   conversationTitle?: string;
   location?: string;
   reasoning?: string;
+  statements: string[];
+  mapStatement?: string | null;
+  mapDescription?: string | null;
+  reportSelection?: ReportSelection | null;
 }
 
 export interface TypeSummary {
@@ -52,7 +91,7 @@ export interface TypeSummary {
 
 export interface LocationPage {
   statement: string;
-  type: string | null,
+  type: string | null;
   locations: GeoObject[];
   limit: number;
   offset: number;
@@ -81,4 +120,20 @@ export interface JobStatusResponse<T> {
   status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
   result?: T;
   errorMessage?: string;
+}
+
+export interface Fact {
+  id?: number;
+  name: string;
+  description: string;
+  text: string;
+  statements: string[];
+  mapStatement?: string | null;
+  projectId?: number | null;
+  projectName?: string;
+}
+
+export interface Project {
+  id?: number;
+  name: string;
 }

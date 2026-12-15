@@ -21,16 +21,16 @@ import { explorerReducer } from '../state/explorer.state';
  * HttpTestingController instead of reaching the server.
  */
 export function provideTestApp(): (Provider | EnvironmentProviders)[] {
-    return [
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        provideRouter([]),
-        provideNoopAnimations(),
-        providePrimeNG(),
-        provideStore({
-            chat: chatReducer,
-            explorer: explorerReducer
-        }),
-        MessageService,
-    ];
+  return [
+    provideHttpClient(),
+    provideHttpClientTesting(),
+    provideRouter([]),
+    provideNoopAnimations(),
+    providePrimeNG(),
+    provideStore({
+      chat: chatReducer,
+      explorer: explorerReducer,
+    }),
+    MessageService,
+  ];
 }

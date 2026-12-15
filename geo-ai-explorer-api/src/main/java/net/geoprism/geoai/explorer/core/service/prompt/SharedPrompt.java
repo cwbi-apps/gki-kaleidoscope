@@ -14,18 +14,7 @@ public class SharedPrompt
     =
     Aggregation functions must always be wrapped in parenthesis with its variable name
     =
-    // Incorrect
-    PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-    PREFIX obj: <%1$s>
-    
-    SELECT SUM(?population) as ?totalPopulation
-    FROM <%2$s>
-    WHERE {
-     ?censusTract obj:GeoObject-code "CEMVK_RR_03_ONE_27" .
-     ?censusTract obj:CensusTract-population ?population . 
-    }
-    
+    // Incorrect: SELECT SUM(?population) as ?totalPopulation
     // Correct
     PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -39,34 +28,33 @@ public class SharedPrompt
     }
     
     =
-    Aggregation functions must always restrict the values to their distinct subject
+    Aggregation functions must always sum one row per structure
     =
-    // Incorrect
-    PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
-    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-    PREFIX obj: <%1$s>
-    
-    SELECT (SUM(?pop2pmu65) as ?totalPopulation) 
-    FROM <%2$s>
-    WHERE {
-      ?structure obj:GeoObject-code "1443" .
-      ?structure obj:Structure-pop2pmu65 ?pop2pmu65 . 
-    } 
-    
+    Aggregate over an inner SELECT that groups by ?structure, as below:
+    - The inner query is GROUP BY ?structure plus the outer GROUP BY variables (such as ?scenarioCode). ?scenario or an area does not replace ?structure.
+    - Give each attribute its own variable: OPTIONAL { ... ?u0 } then (COALESCE(SAMPLE(?u0), 0) AS ?u). Never UNION two attributes into one variable: equal values collapse.
+    - A total of 0, or no rows, for an area or scenario that has structures means the query is wrong. Fix it and run it again; never report it as the answer.
+
     // Correct
     PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> 
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
     PREFIX obj: <%1$s>
     
-    SELECT (SUM(?pop2pmu65) as ?totalPopulation) 
+    SELECT ?scenarioCode (SUM(?u + ?o) AS ?totalPopulation)
     FROM <%2$s>
     WHERE {
-      SELECT DISTINCT ?structure ?pop2pmu65
-      WHERE {      
-        ?structure obj:GeoObject-code "1443" .
-        ?structure obj:Structure-pop2pmu65 ?pop2pmu65 . 
+      SELECT ?scenarioCode ?structure (COALESCE(SAMPLE(?u0), 0) AS ?u) (COALESCE(SAMPLE(?o0), 0) AS ?o)
+      WHERE {
+        ?scenario rdf:type obj:FloodScenario .
+        ?scenario obj:GeoObject-code ?scenarioCode .
+        ?scenario obj:HasFloodRisk ?structure .
+        ?structure rdf:type obj:Structure .
+        OPTIONAL { ?structure obj:Structure-pop2pmu65 ?u0 . }
+        OPTIONAL { ?structure obj:Structure-pop2pmo65 ?o0 . }
       }
+      GROUP BY ?scenarioCode ?structure
     }
+    GROUP BY ?scenarioCode
         """;
   }
 

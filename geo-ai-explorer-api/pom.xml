@@ -24,8 +24,14 @@
 		<jts.version>1.20.0</jts.version>
 		<!-- GeoTools is only used by the tests -->
 		<geotools.version>34.5</geotools.version>
+		<commonmark.version>0.24.0</commonmark.version>
+		<jsoup.version>1.18.3</jsoup.version>
+		<openhtmltopdf.version>1.1.22</openhtmltopdf.version>
 		<!-- Servlet context path for the cargo-run profile, e.g. -Dapp.context=/kaleidoscope -->
 		<app.context>/</app.context>
+		<!-- LLM evaluation suite: excluded from normal test runs; -Pllm-eval selects only it -->
+		<eval.groups></eval.groups>
+		<eval.excludedGroups>llm-eval</eval.excludedGroups>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -130,6 +136,28 @@
 		</dependencies>
 	</dependencyManagement>
 	<dependencies>
+		<!-- Report PDF generation: markdown -> HTML (commonmark), parsed into a
+		     well-formed DOM (jsoup), rendered to PDF (openhtmltopdf) -->
+		<dependency>
+			<groupId>org.commonmark</groupId>
+			<artifactId>commonmark</artifactId>
+			<version>${commonmark.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.commonmark</groupId>
+			<artifactId>commonmark-ext-gfm-tables</artifactId>
+			<version>${commonmark.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.jsoup</groupId>
+			<artifactId>jsoup</artifactId>
+			<version>${jsoup.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>io.github.openhtmltopdf</groupId>
+			<artifactId>openhtmltopdf-pdfbox</artifactId>
+			<version>${openhtmltopdf.version}</version>
+		</dependency>
 		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>netty-nio-client</artifactId>
@@ -146,6 +174,10 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-validation</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -169,6 +201,10 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-web-server</artifactId>
 		</dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>		
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
@@ -292,9 +328,27 @@
 			<version>${geotools.version}</version>
 			<scope>test</scope>
 		</dependency>
+		
+		<!--Database - replace with postgres-->
+    <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
+      <scope>runtime</scope>
+    </dependency>		
+		
 	</dependencies>
 
 	<profiles>
+		<!-- Live LLM evaluation against the real chat harness and model, with the
+		     in-memory test graph. Costs money; see src/test/resources/llm-eval/README.md.
+		     mvn -pl geo-ai-explorer-api test -Pllm-eval [-Deval.scenarios=demo/*] -->
+		<profile>
+			<id>llm-eval</id>
+			<properties>
+				<eval.groups>llm-eval</eval.groups>
+				<eval.excludedGroups></eval.excludedGroups>
+			</properties>
+		</profile>
 		<profile>
 			<id>category</id>
 			<build>
@@ -436,6 +490,8 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.5.2</version>
 				<configuration>
+					<groups>${eval.groups}</groups>
+					<excludedGroups>${eval.excludedGroups}</excludedGroups>
 					<excludes>
 						<exclude>**IntegrationTest.java</exclude>
 					</excludes>
