@@ -4,12 +4,12 @@
  * Licensed under the MIT License. See the LICENSE file in the project root
  * for full license information.
  */
-import { Component, ElementRef, HostListener, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, HostListener, ViewChild, inject, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
-import { ButtonModule } from 'primeng/button';
-import { TooltipModule } from 'primeng/tooltip';
-import { ProgressSpinnerModule } from 'primeng/progressspinner';
+import { ButtonModule } from '@openng/optimus-ui/button';
+import { TooltipModule } from '@openng/optimus-ui/tooltip';
+import { ProgressSpinnerModule } from '@openng/optimus-ui/progressspinner';
 import { Store } from '@ngrx/store';
 import { combineLatest, Observable, Subscription } from 'rxjs';
 import { v4 as uuidv4 } from 'uuid';
@@ -48,13 +48,13 @@ import { Meta } from '@angular/platform-browser';
 import { GeoObject } from '../models/geoobject.model';
 import { CachedExplorerPages, ExplorerSessionStateService } from '../service/explorer-session-state.service';
 import { ReportService } from '../service/report.service';
-import { ChatType, ReportSelection, ReportTemplate } from '../models/report.model';
+import { ChatType, ReportFormat, ReportSelection, ReportTemplate } from '../models/report.model';
 
-import { ConfirmationService, MenuItem, MessageService } from 'primeng/api';
-import { Menu, MenuModule } from 'primeng/menu';
-import { ConfirmDialogModule } from 'primeng/confirmdialog';
-import { DialogModule } from 'primeng/dialog';
-import { AutoCompleteModule } from 'primeng/autocomplete';
+import { ConfirmationService, MenuItem, MessageService } from '@openng/optimus-ui/api';
+import { Menu, MenuModule } from '@openng/optimus-ui/menu';
+import { ConfirmDialogModule } from '@openng/optimus-ui/confirmdialog';
+import { DialogModule } from '@openng/optimus-ui/dialog';
+import { AutoCompleteModule } from '@openng/optimus-ui/autocomplete';
 import { FactService } from '../service/fact.service';
 import { ProjectService } from '../service/project.service';
 import { renderMarkdown } from '../util/markdown.util';
@@ -109,6 +109,7 @@ interface RenderedChatMessage extends ChatMessage {
   ],
   providers: [ConfirmationService, FactService],
   templateUrl: './aichat.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './aichat.component.scss',
 })
 export class AichatComponent {
@@ -1338,7 +1339,7 @@ export class AichatComponent {
   }
 
   /** Asks the report agent to write the report from the current setup. */
-  generateReport(): void {
+  generateReport(format: ReportFormat): void {
     const conversation = this.activeConversation;
     const report = this.activeReport;
 
@@ -1350,8 +1351,8 @@ export class AichatComponent {
     conversation.loading = true;
 
     this.reportService
-      .generate(report)
-      .then((pdf) => this.downloadBlob(pdf, 'report.pdf'))
+      .generate(report, format)
+      .then((file) => this.downloadBlob(file, `report.${format}`))
       .catch((error) => this.errorService.handleError(error))
       .finally(() => (conversation.loading = false));
   }

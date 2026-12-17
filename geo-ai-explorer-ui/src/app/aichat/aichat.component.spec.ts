@@ -12,14 +12,14 @@ import { AichatComponent } from './aichat.component';
 import { ReportService } from '../service/report.service';
 import { provideTestApp } from '../testing/test-providers';
 import { ChatMessage, Fact, Project } from '../models/chat.model';
-import { Confirmation } from 'primeng/api';
+import { Confirmation } from '@openng/optimus-ui/api';
 import { apiBase } from '../service/url.util';
 import { Store } from '@ngrx/store';
 import { ExplorerActions } from '../state/explorer.state';
 import { TEMPLATES } from '../testing/report-templates.fixture';
 import { By } from '@angular/platform-browser';
 import { ReportSetupComponent } from './report-setup/report-setup.component';
-import { Tooltip } from 'primeng/tooltip';
+import { Tooltip } from '@openng/optimus-ui/tooltip';
 
 const PROJECTS: Project[] = [
   { id: 1, name: 'Upper Guadalupe River GRR' },
@@ -277,24 +277,25 @@ describe('AichatComponent', () => {
     // Never settles, so the test does not start a download
     const generate = spyOn(TestBed.inject(ReportService), 'generate').and.returnValue(new Promise<Blob>(() => {}));
 
-    component.generateReport();
+    component.generateReport('docx');
     expect(generate).not.toHaveBeenCalled();
 
     // A project that no longer exists counts as none
     report.templateId = 'PLAN_EVAL_234';
     report.projectId = 999;
-    component.generateReport();
+    component.generateReport('docx');
     expect(generate).not.toHaveBeenCalled();
 
     report.projectId = 1;
-    component.generateReport();
+    component.generateReport('docx');
 
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate.calls.mostRecent().args[0].templateId).toBe('PLAN_EVAL_234');
+    expect(generate.calls.mostRecent().args[1]).toBe('docx');
     expect(component.message).toBe('half-typed question');
     // Busy while the report is generated, which disables Generate
     expect(component.loading).toBeTrue();
-    component.generateReport();
+    component.generateReport('docx');
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
